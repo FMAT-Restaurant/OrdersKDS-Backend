@@ -130,7 +130,7 @@ def test_end_to_end_shift_close_and_open_resets_order_folio(
         json={"tableNumber": 7, "isTakeaway": False},
     )
     assert blocked_order.status_code == 409
-    assert blocked_order.json()["error"]["code"] == ErrorCode.INVALID_STATE_TRANSITION.value
+    assert blocked_order.json()["error"]["code"] == ErrorCode.SHIFT_CLOSED.value
 
     reopened = client.post(
         "/shifts/open",

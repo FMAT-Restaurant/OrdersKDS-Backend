@@ -18,6 +18,7 @@ import scripts.seed_demo as seed_demo
 from app.db.models import Order, Shift
 from app.domain.order_status import ItemStatus, OrderStatus
 from app.domain.shift import ShiftStatus
+from app.services import orders as orders_service_module
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +29,7 @@ _FRONTEND_SEED_ORDER_IDS: tuple[UUID, ...] = (
     UUID("44444444-4444-4444-4444-444444444444"),
     UUID("77777777-7777-7777-7777-777777777777"),
     UUID("88888888-8888-8888-8888-888888888888"),
+    UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
 )
 
 _INVENTORY_TEST_DATA_PLATES: frozenset[str] = frozenset(
@@ -213,12 +215,12 @@ def test_build_demo_orders_aligns_ids_totals_and_frontend_uuids() -> None:
     now = datetime.now(UTC)
     orders_first = seed_demo._build_demo_orders(now)
     orders_second = seed_demo._build_demo_orders(now)
-    assert len(orders_first) == 8
+    assert len(orders_first) == 9
 
     first_ids = {order.public_id for order in orders_first}
     second_ids = {order.public_id for order in orders_second}
-    assert len(first_ids) == 8
-    assert len(second_ids) == 8
+    assert len(first_ids) == 9
+    assert len(second_ids) == 9
     assert first_ids.isdisjoint(second_ids)
     assert first_ids.isdisjoint(set(_FRONTEND_SEED_ORDER_IDS))
 
@@ -226,12 +228,37 @@ def test_build_demo_orders_aligns_ids_totals_and_frontend_uuids() -> None:
     second_item_ids = {item.public_id for order in orders_second for item in order.items}
     assert first_item_ids.isdisjoint(second_item_ids)
 
+    dine_in_sessions_first = [
+        order.dining_session_id for order in orders_first if not order.is_takeaway
+    ]
+    dine_in_sessions_second = [
+        order.dining_session_id for order in orders_second if not order.is_takeaway
+    ]
+    assert all(sid is not None for sid in dine_in_sessions_first)
+    assert len(set(dine_in_sessions_first)) == len(dine_in_sessions_first)
+    assert set(dine_in_sessions_first).isdisjoint(set(dine_in_sessions_second))
+    assert all(order.dining_session_id is None for order in orders_first if order.is_takeaway)
+
     fixed_orders = seed_demo._build_demo_orders(now, fixed_ids=True)
     by_id = {order.public_id: order for order in fixed_orders}
 
-    assert len(fixed_orders) == 8
+    assert len(fixed_orders) == 9
     for expected_id in _FRONTEND_SEED_ORDER_IDS:
         assert expected_id in by_id
+
+    fixed_dine_in_sessions = [
+        order.dining_session_id for order in fixed_orders if not order.is_takeaway
+    ]
+    assert all(sid is not None for sid in fixed_dine_in_sessions)
+    assert len(set(fixed_dine_in_sessions)) == len(fixed_dine_in_sessions)
+    assert all(order.dining_session_id is None for order in fixed_orders if order.is_takeaway)
+
+    takeaway_delivered = by_id[UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")]
+    assert takeaway_delivered.status == OrderStatus.DELIVERED
+    assert takeaway_delivered.is_takeaway is True
+    assert takeaway_delivered.table_number is None
+    assert takeaway_delivered.dining_session_id is None
+    assert all(item.status == ItemStatus.DELIVERED for item in takeaway_delivered.items)
 
     for order in orders_first:
         assert len(order.items) >= 1
@@ -339,7 +366,7 @@ async def test_seed_demo_data_reset_and_idempotency(monkeypatch: pytest.MonkeyPa
 
     inserted, shift_number = await seed_demo.seed_demo_data(reset=True)
 
-    assert inserted == 8
+    assert inserted == 9
     assert shift_number == 1
     assert session.executed_deletes == [
         "processed_events",
@@ -352,34 +379,34 @@ async def test_seed_demo_data_reset_and_idempotency(monkeypatch: pytest.MonkeyPa
     assert len(session.shifts) == 1
     active_shift = session.shifts[0]
     assert active_shift.status == ShiftStatus.OPEN
-    assert active_shift.last_order_folio == 8
+    assert active_shift.last_order_folio == 9
     folios = sorted(
         order.shift_folio for order in session.orders.values() if order.shift_folio is not None
     )
-    assert folios == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert folios == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert all(order.shift_id == active_shift.id for order in session.orders.values())
     first_run_order_ids = set(session.orders.keys())
-    assert len(first_run_order_ids) == 8
+    assert len(first_run_order_ids) == 9
     assert engine.disposed is True
 
     engine.disposed = False
     inserted_second, shift_second = await seed_demo.seed_demo_data(reset=False)
     assert inserted_second == 0
     assert shift_second == 1
-    assert active_shift.last_order_folio == 8
+    assert active_shift.last_order_folio == 9
     assert len(session.shifts) == 1
 
     # Re-running with --reset regenerates completely distinct UUIDs (and thus correlationIds)
     inserted_third, shift_third = await seed_demo.seed_demo_data(reset=True)
-    assert inserted_third == 8
+    assert inserted_third == 9
     assert shift_third == 1
     third_run_order_ids = set(session.orders.keys())
-    assert len(third_run_order_ids) == 8
+    assert len(third_run_order_ids) == 9
     assert first_run_order_ids.isdisjoint(third_run_order_ids)
 
     # Optional --fixed-ids keeps legacy deterministic UUIDs when explicitly requested
     inserted_fixed, _ = await seed_demo.seed_demo_data(reset=True, fixed_ids=True)
-    assert inserted_fixed == 8
+    assert inserted_fixed == 9
     for expected_id in _FRONTEND_SEED_ORDER_IDS:
         assert expected_id in session.orders
 
@@ -401,12 +428,12 @@ async def test_seed_demo_data_opens_next_shift_when_previous_closed(
 
     inserted, shift_number = await seed_demo.seed_demo_data(reset=False)
 
-    assert inserted == 8
+    assert inserted == 9
     assert shift_number == 4
     assert len(session.shifts) == 2
     new_shift = session.shifts[-1]
     assert new_shift.status == ShiftStatus.OPEN
-    assert new_shift.last_order_folio == 8
+    assert new_shift.last_order_folio == 9
 
 
 @pytest.mark.asyncio
@@ -458,3 +485,51 @@ def test_parse_args_and_main(monkeypatch: pytest.MonkeyPatch) -> None:
 
     seed_demo.main()
     assert called == {"reset": True, "catalog_only": True, "fixed_ids": True}
+
+
+@pytest.mark.asyncio
+async def test_order_service_create_order_clears_dining_session_for_takeaway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[Order] = []
+
+    class _SessionStub:
+        def add(self, obj: object) -> None:
+            if isinstance(obj, Order):
+                saved.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def _fake_allocate(_self: object, *, actor_uuid: UUID) -> tuple[Shift, int]:
+        del actor_uuid
+        return Shift(id=7, shift_number=1, status=ShiftStatus.OPEN, last_order_folio=1), 1
+
+    monkeypatch.setattr(
+        orders_service_module.ShiftService,
+        "allocate_next_folio_for_order",
+        _fake_allocate,
+    )
+
+    service = orders_service_module.OrderService(
+        session=_SessionStub(),  # type: ignore[arg-type]
+    )
+    session_uuid = UUID("00000000-0000-4000-8000-000000000077")
+    actor_uuid = UUID("00000000-0000-4000-8000-000000000001")
+
+    takeaway_order = await service.create_order(
+        table_number=None,
+        is_takeaway=True,
+        dining_session_id=session_uuid,
+        actor_uuid=actor_uuid,
+    )
+    dine_in_order = await service.create_order(
+        table_number=4,
+        is_takeaway=False,
+        dining_session_id=session_uuid,
+        actor_uuid=actor_uuid,
+    )
+
+    assert len(saved) == 2
+    assert takeaway_order.dining_session_id is None
+    assert dine_in_order.dining_session_id == session_uuid
