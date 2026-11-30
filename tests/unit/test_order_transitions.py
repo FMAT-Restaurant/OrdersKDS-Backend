@@ -64,7 +64,7 @@ EXPECTED_VALID: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PAID: frozenset(),
     OrderStatus.CANCELLED: frozenset(),
     OrderStatus.VOIDED: frozenset(),
-    OrderStatus.EXPIRED: frozenset(),
+    OrderStatus.EXPIRED: frozenset({OrderStatus.CREATED, OrderStatus.CANCELLED}),
 }
 
 ALL_PAIRS: list[tuple[OrderStatus, OrderStatus]] = [
@@ -87,8 +87,8 @@ INVALID_PAIRS: list[tuple[OrderStatus, OrderStatus]] = [
 def test_matrix_covers_full_10x10() -> None:
     assert len(ALL_STATUSES) == 10
     assert len(ALL_PAIRS) == 100
-    assert len(VALID_PAIRS) == 17
-    assert len(INVALID_PAIRS) == 83
+    assert len(VALID_PAIRS) == 19
+    assert len(INVALID_PAIRS) == 81
 
 
 @pytest.mark.unit

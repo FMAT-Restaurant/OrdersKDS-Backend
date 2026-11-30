@@ -151,7 +151,6 @@ def test_cancel_order_when_in_preparation_raises_409(
         OrderStatus.WASTED,
         OrderStatus.PAID,
         OrderStatus.CANCELLED,
-        OrderStatus.EXPIRED,
         OrderStatus.VOIDED,
     ],
 )
@@ -365,3 +364,28 @@ def test_cancel_order_role_matrix(
     resp_unauth = client.patch(f"/orders/{order_unauth.public_id}/cancel")
     assert resp_unauth.status_code == 401
     assert resp_unauth.json()["error"]["code"] == ErrorCode.UNAUTHENTICATED
+
+
+def test_cancel_order_in_expired_status_succeeds(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+    fake_session: FakeAsyncSession,
+) -> None:
+    """EXPIRED orders can be explicitly cancelled by waiter or admin."""
+    order = Order(
+        public_id=uuid4(),
+        table_number=11,
+        status=OrderStatus.EXPIRED,
+    )
+    test_db[order.public_id] = order
+
+    resp = client.patch(
+        f"/orders/{order.public_id}/cancel",
+        headers=auth_headers("waiter"),
+        json={"reason": "Mesa retirada tras timeout"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == OrderStatus.CANCELLED
+    assert len(fake_session.outbox_rows) == 1

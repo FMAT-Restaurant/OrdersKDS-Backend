@@ -229,8 +229,8 @@ async def create_order(
 
 
 def _ensure_order_modifiable(order: Order) -> None:
-    """Ensure the order is in a modifiable state and reopen rejected drafts."""
-    if order.status == OrderStatus.REJECTED:
+    """Ensure the order is in a modifiable state and reopen rejected or expired drafts."""
+    if order.status in (OrderStatus.REJECTED, OrderStatus.EXPIRED):
         order.reopen_as_draft()
     elif order.status != OrderStatus.CREATED:
         raise InvalidStateTransitionError(order.status, "ITEMS_MODIFIED")
@@ -770,7 +770,8 @@ async def request_bill(
         status.HTTP_409_CONFLICT: {
             "model": ErrorResponse,
             "description": (
-                "Order cannot be confirmed in its current state (`INVALID_STATE_TRANSITION`)."
+                "Order cannot be confirmed in its current state (`INVALID_STATE_TRANSITION`) "
+                "or the active kitchen shift is closed (`SHIFT_CLOSED`)."
             ),
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {

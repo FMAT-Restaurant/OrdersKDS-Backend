@@ -189,7 +189,7 @@ class Order(Base):
         self.rejection_details = details
 
     def reopen_as_draft(self) -> None:
-        """Reopen a REJECTED order back to CREATED draft state for editing."""
+        """Reopen a REJECTED or EXPIRED order back to CREATED draft state for editing."""
         ensure_transition_allowed(self.status, OrderStatus.CREATED)
         self.status = OrderStatus.CREATED
         self.confirmed_at = None

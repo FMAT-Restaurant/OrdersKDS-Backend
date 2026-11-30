@@ -481,9 +481,13 @@ class OrderExpiredEvent(OrderEvent):
         elapsed_seconds: int | None = None,
         reason: str = "timeout",
         correlation_id: UUID | None = None,
+        attempt_key: str | int | None = None,
     ) -> OrderExpiredEvent:
         """Build the deterministic expiration event for an order."""
-        event_id = uuid5(NAMESPACE_URL, f"{cls.event_name}:{order_id}")
+        seed = f"{cls.event_name}:{order_id}"
+        if attempt_key is not None:
+            seed = f"{seed}:{attempt_key}"
+        event_id = uuid5(NAMESPACE_URL, seed)
         return cls(
             eventId=event_id,
             orderId=order_id,

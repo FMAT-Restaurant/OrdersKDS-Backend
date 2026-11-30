@@ -580,3 +580,37 @@ def test_update_order_items_persists_distinct_source_id_and_offer_id(
     )
     assert blocked_resp.status_code == 422
     assert blocked_resp.json()["error"]["code"] == ErrorCode.DISH_UNAVAILABLE
+
+
+def test_update_order_items_reopens_expired_order_as_created(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+) -> None:
+    """Editing items of an EXPIRED order reopens it cleanly to unconfirmed CREATED."""
+    order = Order(
+        public_id=uuid4(),
+        table_number=11,
+        status=OrderStatus.EXPIRED,
+    )
+    test_db[order.public_id] = order
+
+    resp = client.patch(
+        f"/orders/{order.public_id}/items",
+        headers=auth_headers("waiter"),
+        json={
+            "items": [
+                {
+                    "dishId": "dish-101",
+                    "name": "Guacamole",
+                    "quantity": 1,
+                    "unitPrice": "50.00",
+                }
+            ]
+        },
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["status"] == OrderStatus.CREATED
+    assert resp.json()["confirmedAt"] is None
+    assert len(resp.json()["items"]) == 1

@@ -5,11 +5,11 @@ Populates:
    active recipes defined in Inventory's ``TEST_DATA.md`` (``PLATE-BURGER-01``,
    ``PLATE-QUES-01``, ``PLATE-CESAR-01``, ``PLATE-SIM-0001``) plus one
    unavailable dish (``PLATE-AGOTADO-01``) to verify RF-17 validation.
-2. PostgreSQL active operational ``Shift`` (#1) plus 8 deterministic demo
-   orders (with sequential ``shift_folio`` values #1-#8, ``plateId``/``dish_id``,
+2. PostgreSQL active operational ``Shift`` (#1) plus 9 deterministic demo
+   orders (with sequential ``shift_folio`` values #1-#9, ``plateId``/``dish_id``,
    and commercial ``offer_id``) covering all lifecycle states (``RESERVED``,
-   ``IN_PREPARATION``, ``DELIVERED``, ``CREATED``, ``REJECTED``, and
-   ``RESERVED`` expired TTL).
+   ``IN_PREPARATION``, ``DELIVERED``, ``CREATED``, ``REJECTED``,
+   ``RESERVED`` expired TTL, and a ``DELIVERED`` takeaway order).
 
 Usage:
     python scripts/seed_demo.py
@@ -134,6 +134,7 @@ class _SeedOrderSpec:
     is_takeaway: bool
     status: OrderStatus
     items: tuple[_SeedItemSpec, ...]
+    dining_session_id: UUID | None = None
     confirmed_ago_min: int | None = None
     reserved_ago_min: int | None = None
     in_prep_ago_min: int | None = None
@@ -222,6 +223,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("11111111-1111-1111-1111-111111111111"),
         table_number=5,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000091"),
         status=OrderStatus.RESERVED,
         confirmed_ago_min=4,
         reserved_ago_min=3,
@@ -252,6 +254,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("22222222-2222-2222-2222-222222222222"),
         table_number=12,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000092"),
         status=OrderStatus.IN_PREPARATION,
         confirmed_ago_min=5,
         reserved_ago_min=4,
@@ -284,6 +287,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("33333333-3333-3333-3333-333333333333"),
         table_number=3,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000093"),
         status=OrderStatus.DELIVERED,
         confirmed_ago_min=8,
         reserved_ago_min=7,
@@ -308,6 +312,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("44444444-4444-4444-4444-444444444444"),
         table_number=8,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000094"),
         status=OrderStatus.CREATED,
         summary_note="Draft (confirm vs real Inventory: PLATE-BURGER-01 + PLATE-CESAR-01)",
         items=(
@@ -335,6 +340,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("55555555-5555-5555-5555-555555555555"),
         table_number=None,
         is_takeaway=True,
+        dining_session_id=None,
         status=OrderStatus.CREATED,
         summary_note="Draft Takeaway (confirm vs real Inventory: pan depletion PLATE-SIM-0001)",
         items=(
@@ -362,6 +368,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("66666666-6666-6666-6666-666666666666"),
         table_number=15,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000096"),
         status=OrderStatus.RESERVED,
         confirmed_ago_min=4,
         reserved_ago_min=3,
@@ -405,6 +412,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("77777777-7777-7777-7777-777777777777"),
         table_number=9,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000097"),
         status=OrderStatus.REJECTED,
         confirmed_ago_min=3,
         rejection_details=_REJECTED_ORDER_DETAILS,
@@ -433,6 +441,7 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
         public_id=UUID("88888888-8888-8888-8888-888888888888"),
         table_number=11,
         is_takeaway=False,
+        dining_session_id=UUID("00000000-0000-4000-8000-000000000098"),
         status=OrderStatus.RESERVED,
         confirmed_ago_min=18,
         reserved_ago_min=18,
@@ -447,6 +456,40 @@ _SEED_ORDER_SPECS: tuple[_SeedOrderSpec, ...] = (
                 unit_price=PRICE_CESAR,
                 modifiers=("Sin croutones",),
                 notes="Cliente esperando respuesta de cocina",
+            ),
+        ),
+    ),
+    _SeedOrderSpec(
+        public_id=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+        table_number=None,
+        is_takeaway=True,
+        dining_session_id=None,
+        status=OrderStatus.DELIVERED,
+        confirmed_ago_min=9,
+        reserved_ago_min=8,
+        in_prep_ago_min=7,
+        updated_ago_min=1,
+        summary_note="Takeaway Delivered (close-bill vs Payments with sessionId=null)",
+        items=(
+            _SeedItemSpec(
+                public_id=UUID("aaaaaaaa-0000-4000-8000-000000000001"),
+                dish_id=PLATE_QUES_ID,
+                offer_id=OFFER_QUES_ID,
+                name=PLATE_QUES_NAME,
+                quantity=2,
+                unit_price=PRICE_QUES,
+                notes="Empaque para llevar",
+                status=ItemStatus.DELIVERED,
+            ),
+            _SeedItemSpec(
+                public_id=UUID("aaaaaaaa-0000-4000-8000-000000000002"),
+                dish_id=PLATE_CESAR_ID,
+                offer_id=OFFER_CESAR_ID,
+                name=PLATE_CESAR_NAME,
+                quantity=1,
+                unit_price=PRICE_CESAR,
+                modifiers=(MODIFIER_ADEREZO_APARTE,),
+                status=ItemStatus.DELIVERED,
             ),
         ),
     ),
@@ -488,11 +531,19 @@ def _build_order_from_spec(
         )
         for item in spec.items
     ]
+    effective_session_id: UUID | None
+    if spec.is_takeaway:
+        effective_session_id = None
+    elif fixed_ids:
+        effective_session_id = spec.dining_session_id or DEFAULT_DINING_SESSION_ID
+    else:
+        effective_session_id = uuid4()
+
     order = Order(
         public_id=spec.public_id if fixed_ids else uuid4(),
         table_number=spec.table_number,
         is_takeaway=spec.is_takeaway,
-        dining_session_id=DEFAULT_DINING_SESSION_ID,
+        dining_session_id=effective_session_id,
         status=spec.status,
         confirmed_at=_ago(now, spec.confirmed_ago_min),
         confirmed_by=DEFAULT_WAITER_ID if spec.confirmed_ago_min is not None else None,
