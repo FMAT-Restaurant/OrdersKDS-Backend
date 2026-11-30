@@ -94,6 +94,7 @@ _ALLOWED_CANCEL_STATUSES = {
     OrderStatus.CREATED,
     OrderStatus.RESERVED,
     OrderStatus.REJECTED,
+    OrderStatus.EXPIRED,
 }
 
 _NO_REASON_PROVIDED = "No reason provided"
@@ -902,16 +903,34 @@ class OrderService:
         await notify_order_changed(order, notifier=self._notifier)
         return order
 
-    def _stage_order_confirmation(self, order: Order, confirmed_by: UUID) -> None:
+    async def _stage_order_confirmation(
+        self,
+        order: Order,
+        confirmed_by: UUID,
+        *,
+        reopened: bool = False,
+    ) -> None:
         """Validate items, consolidate quantities, build event and stage to outbox."""
         _validate_order_items(order.items)
         event_items = _consolidate_order_items(order.items)
-        attempt_key = order.version if (order.version is not None and order.version > 1) else None
+        attempt_key: str | int | None = (
+            order.version if (order.version is not None and order.version > 1) else None
+        )
+        if attempt_key is None and reopened:
+            attempt_key = "reopen:1"
         event = OrderCreatedEvent.for_order(
             order.public_id,
             items=event_items,
             attempt_key=attempt_key,
         )
+        retry_num = 1
+        while await self._outbox.exists(event.event_id):
+            event = OrderCreatedEvent.for_order(
+                order.public_id,
+                items=event_items,
+                attempt_key=f"reopen:{order.version or 1}:{retry_num}",
+            )
+            retry_num += 1
         payload = event.model_dump(mode="json", by_alias=True)
         validate_event_payload(event.event_name, payload)
         order.confirmed_at = datetime.now(UTC)
@@ -932,12 +951,21 @@ class OrderService:
         if order.status in _IDEMPOTENT_CONFIRM_STATUSES:
             return order
 
-        if order.status != OrderStatus.CREATED:
+        reopened_from_expired = order.status == OrderStatus.EXPIRED
+        if reopened_from_expired:
+            await ShiftService(self._session).ensure_shift_open_for_orders(for_update=False)
+            order.reopen_as_draft()
+        elif order.status != OrderStatus.CREATED:
             raise InvalidStateTransitionError(order.status, "CONFIRM")
 
         if order.confirmed_at is None:
-            await ShiftService(self._session).ensure_shift_open_for_orders(for_update=False)
-            self._stage_order_confirmation(order, confirmed_by)
+            if not reopened_from_expired:
+                await ShiftService(self._session).ensure_shift_open_for_orders(for_update=False)
+            await self._stage_order_confirmation(
+                order,
+                confirmed_by,
+                reopened=reopened_from_expired,
+            )
         elif order.confirmed_by is None:
             order.confirmed_by = confirmed_by
 

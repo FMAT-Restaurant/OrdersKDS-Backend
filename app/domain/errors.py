@@ -105,7 +105,7 @@ class NoteRequiredError(DomainError):
 class ShiftClosedError(DomainError):
     """Raised when an order folio is requested while the active shift is closed."""
 
-    code: ErrorCode = ErrorCode.INVALID_STATE_TRANSITION
+    code: ErrorCode = ErrorCode.SHIFT_CLOSED
     http_status: int = 409
 
     def __init__(

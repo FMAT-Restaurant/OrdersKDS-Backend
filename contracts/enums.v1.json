@@ -36,6 +36,7 @@
         "FORBIDDEN_ROLE",
         "ORDER_NOT_FOUND",
         "INVALID_STATE_TRANSITION",
+        "SHIFT_CLOSED",
         "VERSION_CONFLICT",
         "NOTE_REQUIRED",
         "DISH_UNAVAILABLE",

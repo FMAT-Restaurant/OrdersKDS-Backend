@@ -72,11 +72,16 @@ _ALLOWED_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     ),
     OrderStatus.DELIVERED: frozenset({OrderStatus.PAID, OrderStatus.VOIDED}),
     OrderStatus.WASTED: frozenset({OrderStatus.PAID}),
-    # Final states: no outgoing transitions.
+    # Final states: no outgoing transitions (except EXPIRED which can be reopened/cancelled).
     OrderStatus.PAID: frozenset(),
     OrderStatus.CANCELLED: frozenset(),
     OrderStatus.VOIDED: frozenset(),
-    OrderStatus.EXPIRED: frozenset(),
+    OrderStatus.EXPIRED: frozenset(
+        {
+            OrderStatus.CREATED,
+            OrderStatus.CANCELLED,
+        }
+    ),
 }
 
 _ALLOWED_ITEM_TRANSITIONS: dict[ItemStatus, frozenset[ItemStatus]] = {

@@ -19,6 +19,7 @@ from app.core.error_codes import ErrorCode
 from app.db.models import Order, OrderItem, Shift
 from app.domain.order_status import OrderStatus
 from app.domain.shift import ShiftStatus
+from app.messaging.events import OrderCreatedEvent
 from tests.unit.api.conftest import FakeAsyncSession
 
 pytestmark = [
@@ -172,7 +173,6 @@ def test_confirm_order_returns_current_state_without_republishing(
     [
         OrderStatus.CANCELLED,
         OrderStatus.REJECTED,
-        OrderStatus.EXPIRED,
         OrderStatus.VOIDED,
     ],
 )
@@ -367,7 +367,7 @@ def test_confirm_order_rejected_with_409_when_shift_is_closed(
     )
 
     assert response.status_code == 409
-    assert response.json()["error"]["code"] == ErrorCode.INVALID_STATE_TRANSITION
+    assert response.json()["error"]["code"] == ErrorCode.SHIFT_CLOSED
     assert order.confirmed_at is None
     assert order.confirmed_by is None
     assert fake_session.outbox_rows == []
@@ -481,3 +481,42 @@ def test_list_orders_under_api_v1_orders_prefix_returns_200_and_detail_still_res
     )
     assert gateway_detail_resp.status_code == 200
     assert gateway_detail_resp.json()["orderId"] == str(order.public_id)
+
+
+def test_confirm_expired_order_reopens_and_stages_fresh_outbox_event(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+    fake_session: FakeAsyncSession,
+) -> None:
+    """Confirming an EXPIRED order reopens it to CREATED and stages a fresh eventId."""
+    order = Order(
+        public_id=uuid4(),
+        table_number=11,
+        status=OrderStatus.EXPIRED,
+        version=2,
+        confirmed_at=None,
+        confirmed_by=None,
+    )
+    order.items.append(
+        OrderItem(
+            public_id=uuid4(),
+            dish_id="dish-101",
+            name="Guacamole",
+            quantity=1,
+            unit_price=Decimal("50.00"),
+        )
+    )
+    test_db[order.public_id] = order
+
+    response = client.post(
+        f"/orders/{order.public_id}/confirm",
+        headers=auth_headers("waiter"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == OrderStatus.CREATED
+    assert order.confirmed_at is not None
+    assert len(fake_session.outbox_rows) == 1
+    initial_event_id = OrderCreatedEvent.for_order(order.public_id).event_id
+    assert fake_session.outbox_rows[0].event_id != initial_event_id
