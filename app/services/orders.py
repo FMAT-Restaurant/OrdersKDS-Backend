@@ -233,7 +233,7 @@ class OrderService:
             public_id=uuid4(),
             table_number=table_number,
             is_takeaway=is_takeaway,
-            dining_session_id=dining_session_id,
+            dining_session_id=None if is_takeaway else dining_session_id,
             status=OrderStatus.CREATED,
             created_by=actor_uuid,
             responsible_waiter_id=actor_uuid,
