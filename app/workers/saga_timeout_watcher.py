@@ -118,18 +118,17 @@ class SagaTimeoutWatcher:
                     items=event_items,
                     reason="timeout",
                 )
-                if await outbox_repo.exists(event.event_id):
-                    retry_num = 1
-                    while await outbox_repo.exists(event.event_id):
-                        suffix = f"v{order.version or 1}:{retry_num}"
-                        event = OrderExpiredEvent.for_order(
-                            order.public_id,
-                            elapsed_seconds=elapsed_seconds,
-                            items=event_items,
-                            reason="timeout",
-                            attempt_key=suffix,
-                        )
-                        retry_num += 1
+                retry_num = 1
+                while await outbox_repo.exists(event.event_id):
+                    suffix = f"v{order.version or 1}:{retry_num}"
+                    event = OrderExpiredEvent.for_order(
+                        order.public_id,
+                        elapsed_seconds=elapsed_seconds,
+                        items=event_items,
+                        reason="timeout",
+                        attempt_key=suffix,
+                    )
+                    retry_num += 1
                 payload = event.model_dump(mode="json", by_alias=True)
                 validate_event_payload(event.event_name, payload)
                 outbox_repo.add(event)

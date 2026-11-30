@@ -284,3 +284,45 @@ def test_order_expired_event_id_is_stable_per_order() -> None:
     second = OrderExpiredEvent.for_order(order_id).event_id
 
     assert first == second
+
+
+def test_order_expired_event_id_varies_with_attempt_key() -> None:
+    order_id: UUID = uuid4()
+
+    base_id = OrderExpiredEvent.for_order(order_id).event_id
+    reattempt_first = OrderExpiredEvent.for_order(order_id, attempt_key="v1:1").event_id
+    reattempt_same = OrderExpiredEvent.for_order(order_id, attempt_key="v1:1").event_id
+
+    assert reattempt_first != base_id
+    assert reattempt_first == reattempt_same
+
+
+@pytest.mark.unit
+@pytest.mark.requirement("RF-35", "RNF-02")
+@pytest.mark.asyncio
+async def test_saga_watcher_stages_unique_event_id_when_re_expiring_after_reopen() -> None:
+    """Re-expiring a reopened order avoids Outbox event_id collisions."""
+    order = _make_order(confirmed_at=_NOW - timedelta(seconds=61))
+    db = InMemoryDb([order])
+    watcher = _make_watcher(db)
+
+    first = await watcher.expire_stale_orders()
+    order.reopen_as_draft()
+    order.confirmed_at = _NOW - timedelta(seconds=65)
+    second = await watcher.expire_stale_orders()
+    order.reopen_as_draft()
+    order.confirmed_at = _NOW - timedelta(seconds=70)
+    third = await watcher.expire_stale_orders()
+
+    assert (first, second, third) == (1, 1, 1)
+    assert len(db.outbox) == 3
+    assert db.outbox[0].event_id == OrderExpiredEvent.for_order(order.public_id).event_id
+    assert (
+        db.outbox[1].event_id
+        == OrderExpiredEvent.for_order(order.public_id, attempt_key="v1:1").event_id
+    )
+    assert (
+        db.outbox[2].event_id
+        == OrderExpiredEvent.for_order(order.public_id, attempt_key="v1:2").event_id
+    )
+    assert len({row.event_id for row in db.outbox}) == 3

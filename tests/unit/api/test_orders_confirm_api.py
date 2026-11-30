@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.error_codes import ErrorCode
-from app.db.models import Order, OrderItem, Shift
+from app.db.models import Order, OrderItem, Outbox, Shift
 from app.domain.order_status import OrderStatus
 from app.domain.shift import ShiftStatus
 from app.messaging.events import OrderCreatedEvent
@@ -520,3 +520,96 @@ def test_confirm_expired_order_reopens_and_stages_fresh_outbox_event(
     assert len(fake_session.outbox_rows) == 1
     initial_event_id = OrderCreatedEvent.for_order(order.public_id).event_id
     assert fake_session.outbox_rows[0].event_id != initial_event_id
+
+
+def test_confirm_expired_order_v1_uses_reopen_attempt_key_and_avoids_outbox_collisions(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+    fake_session: FakeAsyncSession,
+) -> None:
+    """EXPIRED v1 orders start at reopen:1 and advance suffixes if outbox rows already exist."""
+    reopen_order = Order(
+        public_id=uuid4(),
+        table_number=14,
+        status=OrderStatus.EXPIRED,
+        version=1,
+        confirmed_at=None,
+        confirmed_by=None,
+    )
+    reopen_order.items.append(
+        OrderItem(
+            public_id=uuid4(),
+            dish_id="dish-101",
+            name="Guacamole",
+            quantity=1,
+            unit_price=Decimal("50.00"),
+        )
+    )
+    test_db[reopen_order.public_id] = reopen_order
+
+    first_res = client.post(
+        f"/orders/{reopen_order.public_id}/confirm",
+        headers=auth_headers("waiter"),
+    )
+    assert first_res.status_code == 200
+    assert (
+        fake_session.outbox_rows[-1].event_id
+        == OrderCreatedEvent.for_order(
+            reopen_order.public_id,
+            attempt_key="reopen:1",
+        ).event_id
+    )
+
+    colliding_order = Order(
+        public_id=uuid4(),
+        table_number=15,
+        status=OrderStatus.EXPIRED,
+        version=1,
+        confirmed_at=None,
+        confirmed_by=None,
+    )
+    colliding_order.items.append(
+        OrderItem(
+            public_id=uuid4(),
+            dish_id="dish-101",
+            name="Guacamole",
+            quantity=1,
+            unit_price=Decimal("50.00"),
+        )
+    )
+    test_db[colliding_order.public_id] = colliding_order
+    fake_session.outbox_rows.extend(
+        [
+            Outbox(
+                event_id=OrderCreatedEvent.for_order(
+                    colliding_order.public_id,
+                    attempt_key="reopen:1",
+                ).event_id,
+                event_type="ordenes.orden.creada",
+                payload={},
+            ),
+            Outbox(
+                event_id=OrderCreatedEvent.for_order(
+                    colliding_order.public_id,
+                    attempt_key="reopen:1:1",
+                ).event_id,
+                event_type="ordenes.orden.creada",
+                payload={},
+            ),
+        ]
+    )
+
+    second_res = client.post(
+        f"/orders/{colliding_order.public_id}/confirm",
+        headers=auth_headers("waiter"),
+    )
+    assert second_res.status_code == 200
+    assert second_res.json()["status"] == OrderStatus.CREATED
+    assert (
+        fake_session.outbox_rows[-1].event_id
+        == OrderCreatedEvent.for_order(
+            colliding_order.public_id,
+            attempt_key="reopen:1:2",
+        ).event_id
+    )
