@@ -510,11 +510,25 @@ def _ago(now: datetime, minutes: int | None) -> datetime | None:
     return now - timedelta(minutes=minutes) if minutes is not None else None
 
 
+def _resolve_waiter_id(raw_waiter_id: str | None = None) -> UUID:
+    """Resolve demo waiter UUID from explicit arg, SEED_WAITER_ID env, or DEFAULT_WAITER_ID."""
+    candidate = (raw_waiter_id or os.getenv("SEED_WAITER_ID") or "").strip()
+    if not candidate:
+        return DEFAULT_WAITER_ID
+    try:
+        return UUID(candidate)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid waiter UUID {candidate!r}: expected a UUID (UUID v4 required by Floor)."
+        ) from exc
+
+
 def _build_order_from_spec(
     spec: _SeedOrderSpec,
     now: datetime,
     *,
     fixed_ids: bool = False,
+    waiter_id: UUID = DEFAULT_WAITER_ID,
 ) -> Order:
     """Materialize one ORM Order aggregate with its OrderItems from a seed spec."""
     items = [
@@ -546,22 +560,30 @@ def _build_order_from_spec(
         dining_session_id=effective_session_id,
         status=spec.status,
         confirmed_at=_ago(now, spec.confirmed_ago_min),
-        confirmed_by=DEFAULT_WAITER_ID if spec.confirmed_ago_min is not None else None,
+        confirmed_by=waiter_id if spec.confirmed_ago_min is not None else None,
         stock_reserved_at=_ago(now, spec.reserved_ago_min),
         in_preparation_at=_ago(now, spec.in_prep_ago_min),
         updated_at=_ago(now, spec.updated_ago_min) or now,
         rejection_details=spec.rejection_details,
-        created_by=DEFAULT_WAITER_ID,
-        responsible_waiter_id=DEFAULT_WAITER_ID,
+        created_by=waiter_id,
+        responsible_waiter_id=waiter_id,
         items=items,
     )
     order.recalculate_total()
     return order
 
 
-def _build_demo_orders(now: datetime, *, fixed_ids: bool = False) -> list[Order]:
+def _build_demo_orders(
+    now: datetime,
+    *,
+    fixed_ids: bool = False,
+    waiter_id: UUID = DEFAULT_WAITER_ID,
+) -> list[Order]:
     """Create demo Order aggregates aligned to Inventory TEST_DATA.md."""
-    return [_build_order_from_spec(spec, now, fixed_ids=fixed_ids) for spec in _SEED_ORDER_SPECS]
+    return [
+        _build_order_from_spec(spec, now, fixed_ids=fixed_ids, waiter_id=waiter_id)
+        for spec in _SEED_ORDER_SPECS
+    ]
 
 
 def _build_demo_shift(
@@ -651,13 +673,14 @@ async def _insert_demo_orders(
     now: datetime,
     *,
     fixed_ids: bool = False,
+    waiter_id: UUID = DEFAULT_WAITER_ID,
 ) -> list[tuple[Order, str]]:
     """Insert demo orders cleanly, generating unique UUIDv4 IDs unless fixed_ids is True."""
     if not fixed_ids and (shift.last_order_folio or 0) > 0:
         return []
 
     inserted_orders: list[tuple[Order, str]] = []
-    orders = _build_demo_orders(now, fixed_ids=fixed_ids)
+    orders = _build_demo_orders(now, fixed_ids=fixed_ids, waiter_id=waiter_id)
     for order, spec in zip(orders, _SEED_ORDER_SPECS, strict=True):
         if fixed_ids:
             existing = await session.scalar(
@@ -702,10 +725,13 @@ def _print_seed_summary(
     print("\nDemo Orders Summary (aligned to Inventory TEST_DATA.md):")
     for order, summary_note in inserted_orders:
         location = "Para llevar" if order.is_takeaway else f"Mesa {order.table_number:<2}"
+        session_info = (
+            f"SessionId: {order.dining_session_id} | " if order.dining_session_id else ""
+        )
         folio = order.shift_folio or "-"
         print(
             f"  #{folio} {order.status.value:<14} | OrderId: {order.public_id} | "
-            f"{location} | {summary_note}"
+            f"{location} | {session_info}{summary_note}"
         )
     print("Note: Outbound events default correlationId to each unique OrderId when confirmed.")
 
@@ -715,9 +741,13 @@ async def seed_demo_data(
     reset: bool = False,
     catalog_only: bool = False,
     fixed_ids: bool = False,
+    waiter_id: str | UUID | None = None,
 ) -> tuple[int, int]:
     """Insert Inventory-aligned catalog entries in Redis and shift/orders in PostgreSQL."""
     load_dotenv()
+    resolved_waiter_id = (
+        waiter_id if isinstance(waiter_id, UUID) else _resolve_waiter_id(waiter_id)
+    )
     await _seed_redis_catalog(reset=reset)
 
     db_url = os.environ.get("DATABASE_URL", "")
@@ -736,7 +766,13 @@ async def seed_demo_data(
             inserted_orders = (
                 []
                 if catalog_only
-                else await _insert_demo_orders(session, shift, now, fixed_ids=fixed_ids)
+                else await _insert_demo_orders(
+                    session,
+                    shift,
+                    now,
+                    fixed_ids=fixed_ids,
+                    waiter_id=resolved_waiter_id,
+                )
             )
             shift_number = shift.shift_number
             await session.commit()
@@ -776,6 +812,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Use deterministic legacy UUIDs instead of generating fresh unique UUIDv4 values.",
     )
+    parser.add_argument(
+        "--waiter-id",
+        default=None,
+        metavar="UUID",
+        help=(
+            "Waiter UUID assigned to seeded orders (or SEED_WAITER_ID env). "
+            "Use a UUID v4 from Auth when integrating with Floor-Module."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -787,6 +832,7 @@ def main() -> None:
             reset=args.reset,
             catalog_only=args.catalog_only,
             fixed_ids=args.fixed_ids,
+            waiter_id=args.waiter_id,
         )
     )
 
