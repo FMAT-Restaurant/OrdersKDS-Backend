@@ -461,30 +461,66 @@ def test_parse_args_and_main(monkeypatch: pytest.MonkeyPatch) -> None:
     assert default_args.reset is False
     assert default_args.catalog_only is False
     assert default_args.fixed_ids is False
+    assert default_args.waiter_id is None
 
-    custom_args = seed_demo._parse_args(["--reset", "--catalog-only", "--fixed-ids"])
+    custom_waiter_id = "11111111-1111-4111-8111-111111111111"
+    custom_args = seed_demo._parse_args(
+        ["--reset", "--catalog-only", "--fixed-ids", "--waiter-id", custom_waiter_id]
+    )
     assert custom_args.reset is True
     assert custom_args.catalog_only is True
     assert custom_args.fixed_ids is True
+    assert custom_args.waiter_id == custom_waiter_id
 
-    called: dict[str, bool] = {}
+    called: dict[str, object] = {}
 
     async def _fake_seed(
         *,
         reset: bool = False,
         catalog_only: bool = False,
         fixed_ids: bool = False,
+        waiter_id: str | None = None,
     ) -> tuple[int, int]:
         called["reset"] = reset
         called["catalog_only"] = catalog_only
         called["fixed_ids"] = fixed_ids
+        called["waiter_id"] = waiter_id
         return 0, 1
 
     monkeypatch.setattr(seed_demo, "seed_demo_data", _fake_seed)
     monkeypatch.setattr(seed_demo, "_parse_args", lambda: custom_args)
 
     seed_demo.main()
-    assert called == {"reset": True, "catalog_only": True, "fixed_ids": True}
+    assert called == {
+        "reset": True,
+        "catalog_only": True,
+        "fixed_ids": True,
+        "waiter_id": custom_waiter_id,
+    }
+
+
+def test_resolve_waiter_id_and_propagation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SEED_WAITER_ID", raising=False)
+    assert seed_demo._resolve_waiter_id() == seed_demo.DEFAULT_WAITER_ID
+
+    env_waiter = "22222222-2222-4222-8222-222222222222"
+    monkeypatch.setenv("SEED_WAITER_ID", env_waiter)
+    assert seed_demo._resolve_waiter_id() == UUID(env_waiter)
+
+    cli_waiter = "33333333-3333-4333-8333-333333333333"
+    assert seed_demo._resolve_waiter_id(cli_waiter) == UUID(cli_waiter)
+
+    with pytest.raises(ValueError, match="Invalid waiter UUID"):
+        seed_demo._resolve_waiter_id("not-a-uuid")
+
+    custom_orders = seed_demo._build_demo_orders(datetime.now(UTC), waiter_id=UUID(cli_waiter))
+    assert all(order.created_by == UUID(cli_waiter) for order in custom_orders)
+    assert all(order.responsible_waiter_id == UUID(cli_waiter) for order in custom_orders)
+    assert all(
+        order.confirmed_by == UUID(cli_waiter)
+        for order in custom_orders
+        if order.confirmed_at is not None
+    )
 
 
 @pytest.mark.asyncio

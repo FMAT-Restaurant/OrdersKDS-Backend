@@ -22,6 +22,12 @@ from app.db.models import Order, OrderItem
 from app.domain.errors import OrderNotFoundError, VersionConflictError
 from app.domain.order_status import ItemStatus, OrderStatus, ensure_transition_allowed
 
+_TERMINAL_REASSIGNMENT_STATUSES: tuple[OrderStatus, ...] = (
+    OrderStatus.PAID,
+    OrderStatus.CANCELLED,
+    OrderStatus.VOIDED,
+)
+
 
 def _apply_pagination[SelectT: Select[Any]](
     query: SelectT,
@@ -204,6 +210,30 @@ class OrderRepository:
         return await self._session.scalar(
             select(Order).where(Order.dining_session_id == session_uuid)
         )
+
+    async def list_active_for_reassignment(
+        self,
+        *,
+        session_id: UUID | None,
+        table_number: int | None = None,
+    ) -> list[Order]:
+        """Fetch active orders for a dining session (or table fallback) on waiter reassignment."""
+        if session_id is None and table_number is None:
+            return []
+        query = (
+            select(Order)
+            .options(selectinload(Order.items))
+            .where(Order.status.notin_(_TERMINAL_REASSIGNMENT_STATUSES))
+        )
+        if session_id is not None:
+            query = query.where(Order.dining_session_id == session_id)
+        else:
+            query = query.where(
+                Order.table_number == table_number,
+                Order.is_takeaway.is_not(True),
+            )
+        result = await self._session.scalars(query)
+        return list(result.unique().all())
 
     async def get_kds_queue(
         self,

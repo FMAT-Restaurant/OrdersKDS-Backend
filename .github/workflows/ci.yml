@@ -453,6 +453,11 @@ jobs:
           mkdir -p tests/k6/out
           k6 run tests/k6/scenarios/smoke.js
 
+      - name: Print uvicorn logs on k6 smoke failure
+        if: failure()
+        shell: bash
+        run: tail -n 120 /tmp/uvicorn-k6.log || true
+
       - name: Upload k6 smoke artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -9,7 +9,7 @@ import os
 from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -22,6 +22,8 @@ from app.messaging.events import EventName
 logger = logging.getLogger(__name__)
 
 CATALOG_RECONCILIATION_ALERT_THRESHOLD = 0
+DEFAULT_JWT_ISSUER: Final = "urn:fmat:restaurant:auth"
+DEFAULT_JWT_AUDIENCE: Final = "urn:fmat:restaurant"
 _MENU_RECONCILIATION_PERMISSIONS: tuple[str, ...] = (
     "menu:catalog:read",
     "menu:offers:read",
@@ -45,8 +47,11 @@ def _build_reconciliation_headers(sync_token: str | None) -> dict[str, str]:
         return {}
 
     now = datetime.now(UTC)
+    audience = os.getenv("JWT_AUDIENCE", DEFAULT_JWT_AUDIENCE).strip() or DEFAULT_JWT_AUDIENCE
     token = jwt.encode(
         {
+            "iss": DEFAULT_JWT_ISSUER,
+            "aud": audience,
             "sub": "orders-catalog-reconciler",
             "user_id": "orders-catalog-reconciler",
             "role": "service",

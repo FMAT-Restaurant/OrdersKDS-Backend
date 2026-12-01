@@ -52,6 +52,7 @@ async def handle_dining_session_created(
         order = Order(
             public_id=uuid4(),
             status=OrderStatus.CREATED,
+            table_number=message.table_number,
             dining_session_id=message.session_id,
             responsible_waiter_id=message.waiter_id,
             shift_id=shift_id,

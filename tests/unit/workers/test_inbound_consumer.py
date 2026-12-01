@@ -86,6 +86,10 @@ async def test_inbound_consumer_setup_and_dispatch() -> None:
         mock_exchange, routing_key="orders.inventory.inbound.dlq"
     )
     assert mock_queue.bind.await_count == len(INBOUND_BINDINGS)
+    assert ("sala.events", "sala.dining_session.*") in INBOUND_BINDINGS
+    assert ("ordenes.topic", "sala.dining_session.*") in INBOUND_BINDINGS
+    assert ("sala.events", "sala.#") not in INBOUND_BINDINGS
+    assert ("ordenes.topic", "sala.#") not in INBOUND_BINDINGS
     mock_queue.cancel.assert_awaited_once_with("ctag-123")
     mock_channel.close.assert_awaited_once()
     mock_conn.close.assert_awaited_once()
