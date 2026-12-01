@@ -13,8 +13,8 @@ El microservicio necesita tres servicios externos que **no se instalan en tu com
 | Servicio Compose | Imagen | Contenedor | Puerto en host | Para qué sirve |
 |---|---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `ordenes-postgres` | `${POSTGRES_PORT:-5432}:5432` | Base de datos principal y tabla *outbox* |
-| `redis` | `redis:7-alpine` | `ordenes-redis` | `6379:6379` | Vista local de catálogo y puente WebSocket |
-| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `5672:5672` (AMQP), `15672:15672` (UI) | Broker de eventos |
+| `redis` | `redis:7-alpine` | `ordenes-redis` | `${REDIS_PORT:-6379}:6379` | Vista local de catálogo y puente WebSocket |
+| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `${RABBITMQ_PORT:-5672}:5672` (AMQP), `${RABBITMQ_MANAGEMENT_PORT:-15672}:15672` (UI) | Broker de eventos |
 | `api` *(Modo B)* | `orders-backend-api` | `ordenes-api-ci` | `8000:8000` | API FastAPI REST + WebSockets |
 | `workers` *(Modo B)* | `orders-backend-workers` | `ordenes-workers-ci` | — | Outbox, Saga Watcher y Consumer RabbitMQ |
 | `stubs` *(Modo B)* | `orders-backend-stubs` | `ordenes-stubs-ci` | — | Stubs de Inventario y Pagos en RabbitMQ |
@@ -122,7 +122,7 @@ En la pestaña **Containers** aparecen `ordenes-postgres`, `ordenes-redis` y `or
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | `cannot connect to the Docker daemon` | Docker Desktop no está abierto | Abrirlo y esperar *Engine running* |
-| `port is already allocated` | Otro programa usa 5432, 6379, 5672 o 15672 | Cerrar ese programa o cambiar el lado **izquierdo** del puerto en `docker-compose.yml` y ajustar `.env` |
+| `port is already allocated` | Otro programa usa 5432, 6379, 5672 o 15672 | Cerrar ese programa o definir `POSTGRES_PORT`, `REDIS_PORT`, `RABBITMQ_PORT` o `RABBITMQ_MANAGEMENT_PORT` en `.env` (sin editar `docker-compose.yml`) y ajustar la URL correspondiente |
 | `connection refused` en `localhost:5432` | El contenedor aún no está *healthy* | `docker compose ps` y esperar |
 | `password authentication failed for user "ordenes"` | `.env` distinto al compose o volumen creado con otras credenciales | Alinear `.env` o ejecutar `docker compose down -v` |
 | Las pruebas de integración no arrancan | Testcontainers necesita Docker activo | Abrir Docker Desktop |
@@ -186,9 +186,11 @@ docker compose -f docker-compose.yml -f docker-compose.ci.yml ps
 # Aplicar migraciones dentro del contenedor de la API
 docker exec ordenes-api-ci alembic upgrade head
 
-# Cargar datos demo (UUIDv4 aleatorios) desde tu .venv en el host (Dockerfile no copia scripts/)
+# Cargar datos demo (9 órdenes #1-#9 con UUIDv4 aleatorios, incluida #9 para llevar DELIVERED) desde tu .venv en el host (Dockerfile no copia scripts/)
 .\.venv\Scripts\Activate.ps1
 python scripts/seed_demo.py --reset
+# Si vas a probar integración en vivo con Sala (Floor), pasa un UUID v4 estricto para el mesero:
+# python scripts/seed_demo.py --reset --waiter-id <UUIDv4>
 ```
 
 Para probar flujos con **RabbitMQ local** (automáticos con `stubs` o publicando mensajes JSON manuales desde `http://localhost:15672`), sigue [QUICKSTART.md §8 — Paso 6](../QUICKSTART.md).
