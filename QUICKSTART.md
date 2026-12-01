@@ -222,14 +222,17 @@ node --version             # v24.x (frontend / Newman)
 | Port | Service | Container (`docker compose`) |
 |---|---|---|
 | `5432` (or `POSTGRES_PORT=5433`) | PostgreSQL | `ordenes-postgres` (`postgres:16-alpine`) |
-| `6379` | Redis | `ordenes-redis` (`redis:7-alpine`) |
-| `5672` | RabbitMQ (AMQP) | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
-| `15672` | RabbitMQ management UI | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
-| `8000` | Orders API (`uvicorn` / `api`) | `ordenes-api-ci` (`orders-backend-api`, only when running Mode B) |
+| `6379` (or `REDIS_PORT=...`) | Redis | `ordenes-redis` (`redis:7-alpine`) |
+| `5672` (or `RABBITMQ_PORT=...`) | RabbitMQ (AMQP) | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
+| `15672` (or `RABBITMQ_MANAGEMENT_PORT=...`) | RabbitMQ management UI | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
+| `8000` | Orders API (`uvicorn` / `api`) | `ordenes-api-ci` (`orders-backend-api`, only when running Mode B/C) |
 
 If one is taken (typically `5432` by a local PostgreSQL server), stop that
-process or set `POSTGRES_PORT=5433` in `.env` (which maps `"5433:5432"` in
-`docker-compose.yml`) and update `DATABASE_URL` in `.env` to port `5433`.
+process or override the corresponding host port variable in `.env`
+(`POSTGRES_PORT`, `REDIS_PORT`, `RABBITMQ_PORT`, or `RABBITMQ_MANAGEMENT_PORT`),
+which maps `<HOST_PORT>:<CONTAINER_PORT>` in `docker-compose.yml`, and update
+the matching connection URL (`DATABASE_URL`, `REDIS_URL`, or `RABBITMQ_URL`) in
+`.env`.
 
 ---
 
@@ -318,7 +321,7 @@ The RabbitMQ container takes up to ~30 s to become *healthy* the first time.
 | Service refuses to start: `SAGA_TIMEOUT_SECONDS` missing | Variable intentionally has no default (OP-01) | Set `SAGA_TIMEOUT_SECONDS=60` in `.env` |
 | Integration tests fail to start containers | Docker not running (Testcontainers needs it) | Start Docker Desktop |
 
-#### 6.4 Operational configuration variables (Sagas & KDS)
+#### 6.4 Operational configuration variables (Sagas, KDS, Auth & Menu)
 
 | Variable | Repo | Required | Example | Meaning |
 |---|---|---|---|---|
@@ -326,6 +329,10 @@ The RabbitMQ container takes up to ~30 s to become *healthy* the first time.
 | `SAGA_WATCHER_INTERVAL_SECONDS` | `orders-backend` | No | `5` | Polling interval (in seconds) for the Saga Timeout Watcher (OP-01 / ADR-0001, TASK-06). Worst-case real expiration is ≈ 65 s (60 s timeout + 5 s watcher interval). |
 | `KDS_WARNING_AFTER_SECONDS` | `orders-backend` / `orders-frontend` | Optional | *(empty)* | Elapsed kitchen time threshold (in seconds from `in_preparation_at`) to mark a KDS card as warning (`--color-warning`, OP-11 / ADR-0009). |
 | `KDS_LATE_AFTER_SECONDS` | `orders-backend` / `orders-frontend` | Optional | *(empty)* | Elapsed kitchen time threshold (in seconds from `in_preparation_at`) to mark a KDS card as critical (`--color-error`, OP-11 / ADR-0009). |
+| `JWT_AUDIENCE` | `orders-backend` | No | `urn:fmat:restaurant` | Expected JWT `aud` claim validated alongside `iss: urn:fmat:restaurant:auth` for Kong/Auth compatibility. |
+| `CATALOG_SYNC_URL` | `orders-backend` | Optional | `http://localhost:8000/api/v1/menu/catalog` | Menu HTTP endpoint queried by the periodic catalog reconciler (`app/workers/catalog_reconciliation.py`). |
+| `CATALOG_SYNC_TOKEN` | `orders-backend` | Optional | *(empty)* | Optional explicit Bearer token for Menu reconciliation; when empty, the reconciler signs an internal HS256 JWT with `iss` and `aud`. |
+| `CATALOG_RECONCILIATION_INTERVAL_SECONDS` | `orders-backend` | No | `300` | Polling interval (in seconds) for periodic Menu catalog reconciliation. |
 
 ---
 
@@ -397,8 +404,8 @@ Combining `docker-compose.yml` and `docker-compose.ci.yml` builds **3 applicatio
 | Compose service | Image | Container name | Host port(s) | Role |
 |---|---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `ordenes-postgres` | `${POSTGRES_PORT:-5432}:5432` | ACID store (`shifts`, `orders`, `order_items`, `outbox`, `processed_events`) |
-| `redis` | `redis:7-alpine` | `ordenes-redis` | `6379:6379` | Menu catalog projection (`catalog:platillo:*`) + WS Pub/Sub bridge |
-| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `5672:5672`, `15672:15672` | Event broker (`ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`) + Management UI |
+| `redis` | `redis:7-alpine` | `ordenes-redis` | `${REDIS_PORT:-6379}:6379` | Menu catalog projection (`catalog:platillo:*`) + WS Pub/Sub bridge |
+| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `${RABBITMQ_PORT:-5672}:5672`, `${RABBITMQ_MANAGEMENT_PORT:-15672}:15672` | Event broker (`ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`) + Management UI |
 | `api` | `orders-backend-api` *(built from `Dockerfile`)* | `ordenes-api-ci` | `8000:8000` | FastAPI REST + WebSockets (`/ws/kds`, `/ws/waiter`) |
 | `workers` | `orders-backend-workers` *(built from `Dockerfile`)* | `ordenes-workers-ci` | — *(internal)* | `python -m app.workers.run_all` (Outbox Publisher, Saga Timeout Watcher, Inbound Consumer, Catalog Reconciler; waits for `api` healthy) |
 | `stubs` | `orders-backend-stubs` *(built from `Dockerfile`)* | `ordenes-stubs-ci` | — *(internal)* | `python -m app.stubs.runner` (Inventory & Billing contract stubs over RabbitMQ; waits for `rabbitmq` healthy) |
@@ -462,21 +469,26 @@ Use this mode for live integration testing against other teams (e.g., Inventory/
 #### Step 3 — Run Migrations & Seed Demo Data
 
 ```powershell
-# Activate host .venv (needed for seed_demo.py and dev_token.py in both Mode A and Mode B)
+# Activate host .venv (needed for seed_demo.py and dev_token.py in Mode A, B, and C)
 .\.venv\Scripts\Activate.ps1
 
-# 1. (Mode A only — skip if already run via `docker exec` in Mode B)
+# 1. (Mode A only — skip if already run via `docker exec` in Mode B/C)
 alembic upgrade head
 
-# 2. Populate Redis catalog + Shift #1 + 8 demo orders with fresh random UUIDv4 IDs
+# 2. Populate Redis catalog + Shift #1 + 9 demo orders with fresh random UUIDv4 IDs
 python scripts/seed_demo.py --reset
+
+# When testing live integration with Floor (Sala), pass a strict UUID v4 waiter ID
+# (Floor rejects nil-like IDs such as 00000000-0000-0000-0000-000000000001):
+# python scripts/seed_demo.py --reset --waiter-id <UUIDv4>
+# (or set SEED_WAITER_ID=<UUIDv4> in your environment)
 
 # Other useful seed commands:
 # python scripts/seed_demo.py                 # Seeds only if the active shift has 0 orders (random UUIDv4s)
 # python scripts/seed_demo.py --catalog-only  # Seeds only Redis catalog + active Shift #1 (0 demo orders)
 ```
 
-> **Note on UUIDs:** Every run of `python scripts/seed_demo.py` or `python scripts/seed_demo.py --reset` generates **new random UUIDv4 values** for `orderId` and `itemId` and prints all 8 generated `OrderId`s directly in the terminal. You can also inspect the active IDs anytime via `GET /orders` or `GET /kds/queue`. (`--fixed-ids` exists only as a legacy option for static test scripts and is not the default workflow.)
+> **Note on UUIDs:** Every run of `python scripts/seed_demo.py` or `python scripts/seed_demo.py --reset` generates **new random UUIDv4 values** for `orderId`, `itemId`, and each dine-in order's unique `dining_session_id` (while takeaway orders keep `dining_session_id=None`), and prints all **9** generated `OrderId`s and dine-in `SessionId`s directly in the terminal. You can also inspect the active IDs anytime via `GET /orders` or `GET /kds/queue`. (`--fixed-ids` exists only as a legacy option for static test scripts and is not the default workflow.)
 
 **Seeded Data Reference by Shift Folio (`seed_demo.py`, aligned with Inventory `TEST_DATA.md`):**
 
@@ -490,12 +502,15 @@ python scripts/seed_demo.py --reset
 | `#6` | Table 15 | `RESERVED` | `PLATE-BURGER-01`, `PLATE-QUES-01`, `PLATE-CESAR-01`, `PLATE-SIM-0001` | Multi-station KDS test (`parrilla` + `fria`). |
 | `#7` | Table 9 | `REJECTED` | 2× `PLATE-BURGER-01`, 1× `PLATE-QUES-01` | Rejected order with `rejectionDetails`. Reopen draft via `PATCH .../items` or cancel. |
 | `#8` | Table 11 | `RESERVED` | 1× `PLATE-CESAR-01` | Reserved > 15 min ago (`Caducados` KDS tab with 10 min grace window). |
+| `#9` | Takeaway | `DELIVERED` | 2× `PLATE-QUES-01` (`DELIVERED`), 1× `PLATE-CESAR-01` (`DELIVERED`) | Takeaway delivered order (`isTakeaway: true`, `dining_session_id: null`). Ideal for testing Payments `OBS-02` bill request (`POST /orders/{orderId}/request-bill` with `sessionId: null`). |
 
 *Redis Catalog (`catalog:platillo:<id>`):*
 - Available (`available=true`): `PLATE-BURGER-01` (`OFFER-BURGER-01`), `PLATE-QUES-01` (`OFFER-QUES-01`), `PLATE-CESAR-01` (`OFFER-CESAR-01`), `PLATE-SIM-0001` (`OFFER-SIM-0001`).
 - Unavailable (`available=false`, returns `422 DISH_UNAVAILABLE`): `PLATE-AGOTADO-01`.
 
 #### Step 4 — Generate Dev JWT Tokens & Start API + Workers (Mode A)
+
+`scripts/dev_token.py` automatically signs HS256 JWTs with `iss: "urn:fmat:restaurant:auth"` and `aud` (`JWT_AUDIENCE`, default `"urn:fmat:restaurant"`) for Kong compatibility.
 
 ```powershell
 # 1. Generate 24-hour development JWT tokens (automatically signed with JWT_SECRET from .env)
@@ -504,8 +519,8 @@ python scripts/dev_token.py --role kitchen --ttl 86400
 python scripts/dev_token.py --role chef --ttl 86400
 python scripts/dev_token.py --role admin --ttl 86400
 
-# When testing with orders-frontend, pass --user-id matching DEFAULT_WAITER_ID in seed_demo.py
-# so /ws/waiter allows subscribing to user:00000000-0000-0000-0000-000000000001
+# Aligning --user-id with your seeded waiter (--waiter-id / SEED_WAITER_ID, or DEFAULT_WAITER_ID)
+# allows /ws/waiter to subscribe to user:<user-id>; use a strict UUID v4 when integrating with Floor
 python scripts/dev_token.py --role admin --user-id 00000000-0000-0000-0000-000000000001 --ttl 86400
 
 # 2. Terminal 1 — Start FastAPI (REST + WebSockets /ws/kds and /ws/waiter)
@@ -528,7 +543,7 @@ python -m app.workers.run_all
    - `http://localhost:8000/api/v1/orders/health`
    - `http://localhost:8000/api/v1/kitchen/health`
 2. Open **`http://localhost:8000/docs`**, click **Authorize**, paste a JWT from Step 4 (without `Bearer `), and test:
-   - `waiter` / `admin`: `GET /orders` (copy the real `orderId`s of `#1`..`#8`), `POST /orders`, `PATCH /orders/{orderId}/items`, `PATCH /orders/{orderId}/transfer`, `POST /orders/{orderId}/confirm`, `POST /orders/{orderId}/request-bill`.
+   - `waiter` / `admin`: `GET /orders` (copy the real `orderId`s of `#1`..`#9`), `POST /orders`, `PATCH /orders/{orderId}/items`, `PATCH /orders/{orderId}/transfer`, `POST /orders/{orderId}/confirm`, `POST /orders/{orderId}/request-bill`.
    - `kitchen` / `chef` / `admin`: `GET /kds/queue`, `PATCH /orders/{orderId}/start-preparation`, `PATCH /orders/{orderId}/items/{itemId}/ready`.
    - `chef` / `admin`: `GET /shifts/current`, `POST /shifts/open`, `POST /shifts/current/close`, `PATCH /orders/{orderId}/void-kitchen-error`.
    - `admin`: `PATCH /orders/{orderId}/void`.
@@ -547,7 +562,7 @@ python -m app.workers.run_all
 1. **Inspect exchanges and queues in RabbitMQ Management UI (`http://localhost:15672`, user `ordenes`, password `ordenes`):**
    - **Exchanges (durable `topic`):** `ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`.
    - **Queues (durable):**
-     - `orders.inventory.inbound` (bound by `workers` to `inventory.reservation.*`, `inventario.stock.*`, `menu.#`, `sala.#`, `pagos.#`, `payments.#`, `pago.#`, etc.).
+     - `orders.inventory.inbound` (bound by `workers` to `inventory.reservation.*`, `inventario.stock.*`, `menu.#`, `sala.dining_session.*` — consuming `sala.dining_session.iniciada` with optional `tableNumber`/`numeroMesa` and `sala.dining_session.mesero_reasignado` for `OBS-04` — plus `pagos.#`, `payments.#`, `pago.#`, etc.).
      - `stubs.orders.inbound` (bound by `stubs` to `ordenes.orden.creada`, `ordenes.orden.cancelada`, `ordenes.orden.expirada`, `ordenes.cuenta.solicitada`, `ordenes.cobro.solicitado`).
 
 2. **Flow 6A — Automated real RabbitMQ round-trip with `stubs` running:**
@@ -620,6 +635,18 @@ Referencia rápida para el estándar de CI/CD requerido por el curso.
 Las instrucciones completas de configuración están en [README.md](README.md); el flujo de contribución está en [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
 Una guía básica sobre cómo funciona Docker en local y su alcance en la nube (TASK-38) se encuentra en [docs/GUIA_DOCKER.md](docs/GUIA_DOCKER.md).
 El runbook del entorno compartido de staging está en [docs/STAGING.md](docs/STAGING.md).
+
+### Referencia rápida de staging compartido
+
+| Servicio | Endpoint/puerto de staging | Acceso |
+|---|---|---|
+| Orders API | `https://staging.<team-domain>` / VM `8000` (puertos Gateway `8082` / `8086`) | Equipo y servicios de integración |
+| PostgreSQL | Túnel SSH `127.0.0.1:15432` → VM `5432` | Solo `POSTGRES_READONLY_USER` |
+| RabbitMQ AMQP | VM `5672` | Red de integración |
+| RabbitMQ management | Túnel SSH `127.0.0.1:15672` → VM `15672` | Mantenedores |
+| Redis | Red Docker | Solo API/workers |
+
+Staging utiliza `ghcr.io/fmat-restaurant/orderskds-backend:develop`. La base de datos es `ordenes_staging`; producción usa volúmenes, credenciales y secretos de GitHub Environment separados. No reemplaces el hostname placeholder documentado por una URL no verificada.
 
 ---
 
@@ -796,12 +823,12 @@ node --version             # v24.x (frontend / Newman)
 | Puerto | Servicio | Contenedor (`docker compose`) |
 |---|---|---|
 | `5432` (o `POSTGRES_PORT=5433`) | PostgreSQL | `ordenes-postgres` (`postgres:16-alpine`) |
-| `6379` | Redis | `ordenes-redis` (`redis:7-alpine`) |
-| `5672` | RabbitMQ (AMQP) | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
-| `15672` | RabbitMQ interfaz de administración | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
-| `8000` | API de Órdenes (`uvicorn` / `api`) | `ordenes-api-ci` (`orders-backend-api`, solo en Modo B) |
+| `6379` (o `REDIS_PORT=...`) | Redis | `ordenes-redis` (`redis:7-alpine`) |
+| `5672` (o `RABBITMQ_PORT=...`) | RabbitMQ (AMQP) | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
+| `15672` (o `RABBITMQ_MANAGEMENT_PORT=...`) | RabbitMQ interfaz de administración | `ordenes-rabbitmq` (`rabbitmq:3-management-alpine`) |
+| `8000` | API de Órdenes (`uvicorn` / `api`) | `ordenes-api-ci` (`orders-backend-api`, solo en Modo B/C) |
 
-Si uno está ocupado (típicamente el `5432` por un servidor local de PostgreSQL), detén ese proceso o define `POSTGRES_PORT=5433` en `.env` (que mapea `"5433:5432"` en `docker-compose.yml`) y actualiza el puerto a `5433` en `DATABASE_URL`.
+Si uno está ocupado (típicamente el `5432` por un servidor local de PostgreSQL), detén ese proceso o define la variable de puerto correspondiente en `.env` (`POSTGRES_PORT`, `REDIS_PORT`, `RABBITMQ_PORT` o `RABBITMQ_MANAGEMENT_PORT`, que mapean `<PUERTO_HOST>:<PUERTO_CONTENEDOR>` en `docker-compose.yml`) y actualiza la URL correspondiente (`DATABASE_URL`, `REDIS_URL` o `RABBITMQ_URL`) en `.env`.
 
 ---
 
@@ -890,7 +917,7 @@ El contenedor de RabbitMQ tarda hasta ~30 s en estar *healthy* la primera vez.
 | Servicio rechaza arrancar: falta `SAGA_TIMEOUT_SECONDS` | Variable intencionalmente sin default | Establécela en `60` dentro de `.env` |
 | Falla arranque de tests de integración | Docker no corre (Testcontainers lo necesita) | Inicia Docker Desktop |
 
-#### 6.4 Variables operacionales de configuración (Sagas y KDS)
+#### 6.4 Variables operacionales de configuración (Sagas, KDS, Auth y Menú)
 
 | Variable | Repo | Obligatoria | Ejemplo | Significado |
 |---|---|---|---|---|
@@ -898,6 +925,10 @@ El contenedor de RabbitMQ tarda hasta ~30 s en estar *healthy* la primera vez.
 | `SAGA_WATCHER_INTERVAL_SECONDS` | `orders-backend` | No | `5` | Intervalo de sondeo (en segundos) con el que el Saga Timeout Watcher revisa órdenes vencidas (OP-01 / ADR-0001, TASK-06). El peor caso real de expiración es ≈ 65 s (60 s del timeout + 5 s del intervalo del watcher). |
 | `KDS_WARNING_AFTER_SECONDS` | `orders-backend` / `orders-frontend` | Opcional | *(vacía)* | Umbral de tiempo en cocina (en segundos desde `in_preparation_at`) para marcar una tarjeta en el KDS como "Por atrasarse" (`--color-warning`, OP-11 / ADR-0009). |
 | `KDS_LATE_AFTER_SECONDS` | `orders-backend` / `orders-frontend` | Opcional | *(vacía)* | Umbral crítico de tiempo en cocina (en segundos desde `in_preparation_at`) para marcar una tarjeta en el KDS como "Atrasada" (`--color-error`, OP-11 / ADR-0009). |
+| `JWT_AUDIENCE` | `orders-backend` | No | `urn:fmat:restaurant` | Claim `aud` esperado al validar JWTs junto con `iss: urn:fmat:restaurant:auth` para compatibilidad con Kong/Auth. |
+| `CATALOG_SYNC_URL` | `orders-backend` | Opcional | `http://localhost:8000/api/v1/menu/catalog` | Endpoint HTTP de Menú consultado por el reconciliador periódico de catálogo (`app/workers/catalog_reconciliation.py`). |
+| `CATALOG_SYNC_TOKEN` | `orders-backend` | Opcional | *(vacía)* | Token Bearer explícito opcional para reconciliación con Menú; si está vacío, el reconciliador firma un JWT HS256 interno con `iss` y `aud`. |
+| `CATALOG_RECONCILIATION_INTERVAL_SECONDS` | `orders-backend` | No | `300` | Intervalo de sondeo (en segundos) para la reconciliación periódica del catálogo con Menú. |
 
 ---
 
@@ -965,8 +996,8 @@ Al combinar `docker-compose.yml` y `docker-compose.ci.yml`, Docker construye **3
 | Servicio Compose | Imagen | Contenedor | Puerto(s) en host | Rol |
 |---|---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `ordenes-postgres` | `${POSTGRES_PORT:-5432}:5432` | Base ACID (`shifts`, `orders`, `order_items`, `outbox`, `processed_events`) |
-| `redis` | `redis:7-alpine` | `ordenes-redis` | `6379:6379` | Vista materializada del catálogo (`catalog:platillo:*`) + puente Pub/Sub WS |
-| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `5672:5672`, `15672:15672` | Broker de eventos (`ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`) + Panel UI |
+| `redis` | `redis:7-alpine` | `ordenes-redis` | `${REDIS_PORT:-6379}:6379` | Vista materializada del catálogo (`catalog:platillo:*`) + puente Pub/Sub WS |
+| `rabbitmq` | `rabbitmq:3-management-alpine` | `ordenes-rabbitmq` | `${RABBITMQ_PORT:-5672}:5672`, `${RABBITMQ_MANAGEMENT_PORT:-15672}:15672` | Broker de eventos (`ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`) + Panel UI |
 | `api` | `orders-backend-api` *(creada desde `Dockerfile`)* | `ordenes-api-ci` | `8000:8000` | API FastAPI REST + WebSockets (`/ws/kds`, `/ws/waiter`) |
 | `workers` | `orders-backend-workers` *(creada desde `Dockerfile`)* | `ordenes-workers-ci` | — *(red interna)* | `python -m app.workers.run_all` (Outbox, Saga Watcher, Consumer AMQP, Reconciliador; espera a `api` healthy) |
 | `stubs` | `orders-backend-stubs` *(creada desde `Dockerfile`)* | `ordenes-stubs-ci` | — *(red interna)* | `python -m app.stubs.runner` (Stubs de contrato de Inventario y Pagos sobre RabbitMQ; espera a `rabbitmq` healthy) |
@@ -1030,21 +1061,26 @@ Usa este modo para pruebas de integración en vivo con otros equipos (por ejempl
 #### Paso 3 — Ejecutar Migraciones y Cargar Datos Demo
 
 ```powershell
-# Activar el .venv del host (necesario para seed_demo.py y dev_token.py en Modo A y Modo B)
+# Activar el .venv del host (necesario para seed_demo.py y dev_token.py en Modo A, B y C)
 .\.venv\Scripts\Activate.ps1
 
-# 1. (Solo Modo A — omítelo si ya aplicaste migraciones con `docker exec` en Modo B)
+# 1. (Solo Modo A — omítelo si ya aplicaste migraciones con `docker exec` en Modo B/C)
 alembic upgrade head
 
-# 2. Poblar catálogo en Redis + Turno #1 + 8 órdenes demo con UUIDv4 aleatorios nuevos
+# 2. Poblar catálogo en Redis + Turno #1 + 9 órdenes demo con UUIDv4 aleatorios nuevos
 python scripts/seed_demo.py --reset
+
+# Al probar integración en vivo con Sala (Floor), pasa un UUID v4 estricto para el mesero
+# (Sala rechaza IDs tipo nil como 00000000-0000-0000-0000-000000000001):
+# python scripts/seed_demo.py --reset --waiter-id <UUIDv4>
+# (o define SEED_WAITER_ID=<UUIDv4> en tu entorno)
 
 # Otros modos útiles del seeder:
 # python scripts/seed_demo.py                 # Siembra solo si el turno activo tiene 0 órdenes (UUIDv4 aleatorios)
 # python scripts/seed_demo.py --catalog-only  # Carga solo el catálogo en Redis y abre Turno #1 (0 órdenes)
 ```
 
-> **Nota sobre los UUID:** Cada ejecución de `python scripts/seed_demo.py` o `python scripts/seed_demo.py --reset` genera **UUIDv4 aleatorios nuevos** para cada `orderId` e `itemId`, e imprime los 8 `OrderId` generados directamente en la consola. También puedes consultarlos en todo momento mediante `GET /orders` o `GET /kds/queue`. *(El flag `--fixed-ids` solo permanece como opción heredada para scripts estáticos; ya no es el flujo por defecto.)*
+> **Nota sobre los UUID:** Cada ejecución de `python scripts/seed_demo.py` o `python scripts/seed_demo.py --reset` genera **UUIDv4 aleatorios nuevos** para cada `orderId`, `itemId` y un `dining_session_id` único por cada orden en mesa (mientras que las órdenes para llevar conservan `dining_session_id=None`), e imprime los **9** `OrderId`s y los `SessionId`s generados directamente en la consola. También puedes consultarlos en todo momento mediante `GET /orders` o `GET /kds/queue`. *(El flag `--fixed-ids` solo permanece como opción heredada para scripts estáticos; ya no es el flujo por defecto.)*
 
 **Tabla de referencia por Folio de Turno (`seed_demo.py`, alineado a `TEST_DATA.md` de Inventario):**
 
@@ -1058,12 +1094,15 @@ python scripts/seed_demo.py --reset
 | `#6` | Mesa 15 | `RESERVED` | `PLATE-BURGER-01`, `PLATE-QUES-01`, `PLATE-CESAR-01`, `PLATE-SIM-0001` | Prueba multi-estación en KDS (`parrilla` + `fria`). |
 | `#7` | Mesa 9 | `REJECTED` | 2× `PLATE-BURGER-01`, 1× `PLATE-QUES-01` | Orden rechazada con `rejectionDetails`. Reabrir borrador con `PATCH .../items` o cancelar. |
 | `#8` | Mesa 11 | `RESERVED` | 1× `PLATE-CESAR-01` | Reservada hace > 15 min (pestaña `Caducados` del KDS con ventana de gracia de 10 min). |
+| `#9` | Para llevar | `DELIVERED` | 2× `PLATE-QUES-01` (`DELIVERED`), 1× `PLATE-CESAR-01` (`DELIVERED`) | Orden para llevar entregada (`isTakeaway: true`, `dining_session_id: null`). Ideal para probar solicitud de cuenta con Pagos `OBS-02` (`POST /orders/{orderId}/request-bill` con `sessionId: null`). |
 
 *Catálogo en Redis (`catalog:platillo:<id>`):*
 - **Disponibles (`available=true`):** `PLATE-BURGER-01` (`OFFER-BURGER-01`), `PLATE-QUES-01` (`OFFER-QUES-01`), `PLATE-CESAR-01` (`OFFER-CESAR-01`), `PLATE-SIM-0001` (`OFFER-SIM-0001`).
 - **Agotado (`available=false`, responde `422 DISH_UNAVAILABLE`):** `PLATE-AGOTADO-01`.
 
 #### Paso 4 — Generar Tokens JWT de Desarrollo y Arrancar API + Workers (Modo A)
+
+`scripts/dev_token.py` firma automáticamente JWTs HS256 con `iss: "urn:fmat:restaurant:auth"` y `aud` (`JWT_AUDIENCE`, por defecto `"urn:fmat:restaurant"`) para compatibilidad con Kong.
 
 ```powershell
 # 1. Generar tokens JWT de desarrollo válidos por 24 horas (firmados automáticamente con JWT_SECRET de .env)
@@ -1072,8 +1111,8 @@ python scripts/dev_token.py --role kitchen --ttl 86400
 python scripts/dev_token.py --role chef --ttl 86400
 python scripts/dev_token.py --role admin --ttl 86400
 
-# Al probar junto con orders-frontend, pasa --user-id alineado a DEFAULT_WAITER_ID de seed_demo.py
-# para que /ws/waiter permita suscribirse al canal user:00000000-0000-0000-0000-000000000001
+# Alinear --user-id con tu mesero sembrado (--waiter-id / SEED_WAITER_ID, o DEFAULT_WAITER_ID)
+# permite a /ws/waiter suscribirse al canal user:<user-id>; usa un UUID v4 estricto al integrar con Sala
 python scripts/dev_token.py --role admin --user-id 00000000-0000-0000-0000-000000000001 --ttl 86400
 
 # 2. Terminal 1 — Levantar FastAPI (REST + WebSockets /ws/kds y /ws/waiter)
@@ -1096,7 +1135,7 @@ python -m app.workers.run_all
    - `http://localhost:8000/api/v1/orders/health`
    - `http://localhost:8000/api/v1/kitchen/health`
 2. Abre **`http://localhost:8000/docs`**, haz clic en **Authorize**, pega uno de los JWT del Paso 4 (sin la palabra `Bearer`) y prueba:
-   - `waiter` / `admin`: `GET /orders` (copia los `orderId` reales de `#1`..`#8`), `POST /orders`, `PATCH /orders/{orderId}/items`, `PATCH /orders/{orderId}/transfer`, `POST /orders/{orderId}/confirm`, `POST /orders/{orderId}/request-bill`.
+   - `waiter` / `admin`: `GET /orders` (copia los `orderId` reales de `#1`..`#9`), `POST /orders`, `PATCH /orders/{orderId}/items`, `PATCH /orders/{orderId}/transfer`, `POST /orders/{orderId}/confirm`, `POST /orders/{orderId}/request-bill`.
    - `kitchen` / `chef` / `admin`: `GET /kds/queue`, `PATCH /orders/{orderId}/start-preparation`, `PATCH /orders/{orderId}/items/{itemId}/ready`.
    - `chef` / `admin`: `GET /shifts/current`, `POST /shifts/open`, `POST /shifts/current/close`, `PATCH /orders/{orderId}/void-kitchen-error`.
    - `admin`: `PATCH /orders/{orderId}/void`.
@@ -1115,7 +1154,7 @@ python -m app.workers.run_all
 1. **Inspeccionar exchanges y colas en RabbitMQ UI (`http://localhost:15672`, usuario `ordenes`, contraseña `ordenes`):**
    - **Exchanges (durables `topic`):** `ordenes.topic`, `inventory.topic`, `menu.topic`, `sala.events`.
    - **Colas (durables):**
-     - `orders.inventory.inbound` (declarada por `workers`, enlazada a `inventory.reservation.*`, `inventario.stock.*`, `menu.#`, `sala.#`, `pagos.#`, `payments.#`, `pago.#`, etc.).
+     - `orders.inventory.inbound` (declarada por `workers`, enlazada a `inventory.reservation.*`, `inventario.stock.*`, `menu.#`, `sala.dining_session.*` — consumiendo `sala.dining_session.iniciada` con `tableNumber`/`numeroMesa` opcional y `sala.dining_session.mesero_reasignado` para `OBS-04` — además de `pagos.#`, `payments.#`, `pago.#`, etc.).
      - `stubs.orders.inbound` (declarada por `stubs`, enlazada a `ordenes.orden.creada`, `ordenes.orden.cancelada`, `ordenes.orden.expirada`, `ordenes.cuenta.solicitada`, `ordenes.cobro.solicitado`).
 
 2. **Flujo 6A — Ciclo completo automático en RabbitMQ real (con `stubs` activo):**

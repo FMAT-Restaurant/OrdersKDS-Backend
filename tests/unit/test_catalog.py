@@ -1,13 +1,19 @@
 """Tests for the local Redis catalog projection."""
 
+from collections.abc import Mapping
 from decimal import Decimal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.cache.catalog import CatalogRepository, normalize_station
+from app.cache.catalog import CatalogRepository, RedisHashAdapter, normalize_station
 from app.messaging.consumers.catalog import CatalogConsumer
 from app.messaging.events import EventName
+from app.services.catalog import (
+    CatalogRepositoryValidator,
+    DefaultCatalogValidator,
+    register_catalog_mock,
+)
 
 EMPTY_CACHE: dict[str, str] = {}
 
@@ -340,3 +346,76 @@ async def test_catalog_consumer_projects_menu_offer_payload() -> None:
             "category": "plato fuerte",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_redis_hash_adapter_hgetall_many_uses_pipeline() -> None:
+    pipe = MagicMock()
+    pipe.hgetall = MagicMock()
+    pipe.execute = AsyncMock(
+        return_value=[{b"station": b"parrilla"}, {b"preparation_time_text": b"12 min"}]
+    )
+    pipe_ctx = AsyncMock()
+    pipe_ctx.__aenter__.return_value = pipe
+    pipe_ctx.__aexit__.return_value = None
+
+    mock_redis = MagicMock()
+    mock_redis.pipeline.return_value = pipe_ctx
+
+    adapter = RedisHashAdapter(mock_redis)
+    assert await adapter.hgetall_many([]) == []
+    mock_redis.pipeline.assert_not_called()
+
+    results = await adapter.hgetall_many(["cat:1", "cat:2"])
+    mock_redis.pipeline.assert_called_once_with(transaction=False)
+    assert pipe.hgetall.call_count == 2
+    assert results == [{b"station": b"parrilla"}, {b"preparation_time_text": b"12 min"}]
+
+
+@pytest.mark.asyncio
+async def test_catalog_repository_and_validators_batch_info() -> None:
+    assert await CatalogRepository(AsyncMock()).get_catalog_info_many([]) == {}
+
+    class _BatchRedis:
+        def __init__(self) -> None:
+            self.hgetall_many = AsyncMock(
+                return_value=[
+                    {b"station": b"plancha", b"preparation_time_text": b"9 min"},
+                    {},
+                ]
+            )
+
+        async def hgetall(self, name: str) -> dict[object, object]:
+            del name
+            raise AssertionError("Should use hgetall_many when available")
+
+        async def hset(self, name: str, mapping: Mapping[str, str]) -> int:
+            del name, mapping
+            return 1
+
+    repo = CatalogRepository(_BatchRedis())
+    validator = CatalogRepositoryValidator(repo)
+    batch_res = await validator.get_catalog_info_many(["dish-1", "dish-missing"])
+    assert batch_res == {
+        "dish-1": {"station": "plancha", "preparation_time_text": "9 min"},
+        "dish-missing": {"station": None, "preparation_time_text": None},
+    }
+
+    fallback_redis = MagicMock(spec=["hgetall", "hset"])
+    fallback_redis.hgetall = AsyncMock(
+        side_effect=[{"station": "barra"}, {"preparation_time_text": "4 min"}]
+    )
+    fallback_res = await CatalogRepository(fallback_redis).get_catalog_info_many(["a", "b"])
+    assert fallback_res == {
+        "a": {"station": "barra", "preparation_time_text": None},
+        "b": {"station": None, "preparation_time_text": "4 min"},
+    }
+
+    register_catalog_mock("dish-mock-batch", station="Fria", preparation_time_text="6 min")
+    default_res = await DefaultCatalogValidator().get_catalog_info_many(
+        ["dish-mock-batch", "none"]
+    )
+    assert default_res == {
+        "dish-mock-batch": {"station": "Fria", "preparation_time_text": "6 min"},
+        "none": {"station": None, "preparation_time_text": None},
+    }

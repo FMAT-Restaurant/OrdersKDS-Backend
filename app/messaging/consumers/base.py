@@ -25,8 +25,10 @@ from app.messaging.consumers.redo_rejected import handle_redo_rejected
 from app.messaging.consumers.reservation_expired import handle_reservation_expired
 from app.messaging.consumers.stock_insufficient import handle_stock_insufficient
 from app.messaging.consumers.stock_reserved import handle_stock_reserved
+from app.messaging.consumers.waiter_reassigned import handle_dining_session_waiter_reassigned
 from app.messaging.events import (
     DiningSessionCreatedMessage,
+    DiningSessionWaiterReassignedMessage,
     EventName,
     PaymentCompletedMessage,
     RedoConfirmedMessage,
@@ -331,6 +333,16 @@ _NOTIFIED_ROUTES: tuple[tuple[tuple[str, ...], type[BaseModel], _NotifiedConsume
         (EventName.PAYMENT_COMPLETED, "payment_completed", "pago.completado"),
         PaymentCompletedMessage,
         handle_payment_completed,
+    ),
+    (
+        (
+            EventName.DINING_SESSION_WAITER_REASSIGNED,
+            "mesero_reasignado",
+            "waiter_reassigned",
+            "waiter.reassigned",
+        ),
+        DiningSessionWaiterReassignedMessage,
+        handle_dining_session_waiter_reassigned,
     ),
 )
 

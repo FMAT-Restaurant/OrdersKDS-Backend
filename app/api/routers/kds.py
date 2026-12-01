@@ -10,10 +10,11 @@ OP-08, OP-09, OP-11 (TASK-12, TASK-13)
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Annotated
+from typing import Annotated, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, status
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import AuthContext, require_access
@@ -94,7 +95,7 @@ async def _prefetch_catalog_info(
     orders: Sequence[Order],
     catalog: CatalogValidatorProtocol,
 ) -> dict[str, dict[str, str | None]]:
-    """Fetch station and preparation time concurrently from Redis catalog for unique IDs."""
+    """Fetch station and preparation time cleanly in batch from Redis catalog."""
     unique_keys: list[str] = []
     seen: set[str] = set()
     for order in orders:
@@ -105,8 +106,20 @@ async def _prefetch_catalog_info(
                     unique_keys.append(key)
     if not unique_keys:
         return {}
-    fetched = await asyncio.gather(*(catalog.get_catalog_info(key) for key in unique_keys))
-    return dict(zip(unique_keys, fetched, strict=True))
+    try:
+        batch_reader = getattr(catalog, "get_catalog_info_many", None)
+        if callable(batch_reader):
+            return cast(
+                dict[str, dict[str, str | None]], await cast(Any, batch_reader)(unique_keys)
+            )
+        fetched = await asyncio.gather(*(catalog.get_catalog_info(key) for key in unique_keys))
+        return dict(zip(unique_keys, fetched, strict=True))
+    except (RedisError, OSError) as exc:
+        logger.warning(
+            "Catalog Redis lookup failed while building KDS queue; using fallback metadata: %s",
+            exc,
+        )
+        return {}
 
 
 def _resolve_catalog_info(

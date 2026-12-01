@@ -43,11 +43,11 @@ class _MemRedisHash:
 def test_reconciliation_auth_headers_and_url_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert _build_reconciliation_headers("raw-token-123") == {
-        "Authorization": "Bearer raw-token-123"
-    }
-    assert _build_reconciliation_headers("Bearer explicit-456") == {
-        "Authorization": "Bearer explicit-456"
+    raw_token = f"raw-{uuid4()}"
+    explicit_token = f"explicit-{uuid4()}"
+    assert _build_reconciliation_headers(raw_token) == {"Authorization": f"Bearer {raw_token}"}
+    assert _build_reconciliation_headers(f"Bearer {explicit_token}") == {
+        "Authorization": f"Bearer {explicit_token}"
     }
 
     monkeypatch.setenv("JWT_SECRET", "unit-test-secret-0123456789abcdef")
@@ -57,12 +57,45 @@ def test_reconciliation_auth_headers_and_url_helpers(
         auto_headers["Authorization"].split(" ", 1)[1],
         "unit-test-secret-0123456789abcdef",
         algorithms=["HS256"],
+        audience="urn:fmat:restaurant",
     )
+    assert decoded["iss"] == "urn:fmat:restaurant:auth"
+    assert decoded["aud"] == "urn:fmat:restaurant"
     assert "menu:catalog:read" in decoded["permissions"]
     assert "menu:offers:read" in decoded["permissions"]
 
+    monkeypatch.setenv("JWT_AUDIENCE", "urn:custom:aud")
+    custom_headers = _build_reconciliation_headers(None)
+    custom_decoded = jwt.decode(
+        custom_headers["Authorization"].split(" ", 1)[1],
+        "unit-test-secret-0123456789abcdef",
+        algorithms=["HS256"],
+        audience="urn:custom:aud",
+    )
+    assert custom_decoded["aud"] == "urn:custom:aud"
+    monkeypatch.delenv("JWT_AUDIENCE", raising=False)
+
     monkeypatch.delenv("JWT_SECRET", raising=False)
     assert _build_reconciliation_headers(None) == {}
+
+
+def test_dev_token_build_payload_includes_gateway_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.dev_token as dev_token
+
+    monkeypatch.setenv("JWT_AUDIENCE", "urn:fmat:restaurant")
+    admin_payload = dev_token._build_payload("admin", "user-1", 300)
+    assert admin_payload["iss"] == "urn:fmat:restaurant:auth"
+    assert admin_payload["aud"] == "urn:fmat:restaurant"
+    assert admin_payload["roles"] == ["admin"]
+    assert admin_payload["permissions"] == ["*"]
+
+    waiter_payload = dev_token._build_payload("waiter", "user-2", 300)
+    assert waiter_payload["iss"] == "urn:fmat:restaurant:auth"
+    assert waiter_payload["aud"] == "urn:fmat:restaurant"
+    assert waiter_payload["roles"] == ["waiter"]
+    assert "permissions" not in waiter_payload
 
     assert (
         _with_query_params("http://menu.local/api/v1/menu/catalog", page=2, pageSize=50)

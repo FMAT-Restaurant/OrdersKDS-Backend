@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 
 from app.core.error_codes import ErrorCode
 from app.db.models import Order, OrderItem
@@ -664,3 +665,72 @@ def test_kds_queue_invalid_view_parameter(
     """Invalid view param returns 422 Unprocessable Entity."""
     response = client.get("/kds/queue?view=invalid_view", headers=auth_headers(Role.KITCHEN))
     assert response.status_code == 422
+
+
+def test_kds_queue_falls_back_cleanly_on_transient_redis_error(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+) -> None:
+    """Transient Redis/network errors during batch lookup degrade gracefully without 500."""
+    now = datetime.now(UTC)
+    oid = uuid4()
+    test_db[oid] = Order(
+        public_id=oid,
+        status=OrderStatus.RESERVED,
+        stock_reserved_at=now - timedelta(minutes=2),
+        items=[OrderItem(dish_id="dish-1", name="Hamburguesa", quantity=1)],
+    )
+
+    class _FailingBatchCatalog(DefaultCatalogValidator):
+        async def get_catalog_info_many(self, dish_ids: Any) -> dict[str, dict[str, str | None]]:
+            del dish_ids
+            raise RedisError("transient connection drop")
+
+    app.dependency_overrides[get_catalog_validator] = lambda: _FailingBatchCatalog()
+    response = client.get("/kds/queue", headers=auth_headers(Role.KITCHEN))
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload) == 1
+    assert payload[0]["orderId"] == str(oid)
+    assert payload[0]["items"][0]["station"] is None
+    assert payload[0]["items"][0]["preparationTimeText"] is None
+
+
+def test_kds_queue_uses_per_key_lookup_when_batch_method_is_absent(
+    client: TestClient,
+    auth_headers: Callable[[str], dict[str, str]],
+    test_db: dict[UUID, Order],
+) -> None:
+    """Custom protocol mocks without get_catalog_info_many keep working."""
+    now = datetime.now(UTC)
+    oid = uuid4()
+    test_db[oid] = Order(
+        public_id=oid,
+        status=OrderStatus.RESERVED,
+        stock_reserved_at=now - timedelta(minutes=2),
+        items=[OrderItem(dish_id="dish-legacy", name="Quesadilla", quantity=1)],
+    )
+
+    class _LegacyCatalog:
+        async def validate_dish_available(self, dish_id: str) -> None:
+            del dish_id
+
+        async def set_availability(self, dish_id: str, available: bool) -> None:
+            del dish_id, available
+
+        async def get_dish_price(self, dish_id: str) -> None:
+            del dish_id
+            return None
+
+        async def get_catalog_info(self, dish_id: str) -> dict[str, str | None]:
+            return (
+                {"station": "Parrilla", "preparation_time_text": "10 min"}
+                if dish_id == "dish-legacy"
+                else {"station": None, "preparation_time_text": None}
+            )
+
+    app.dependency_overrides[get_catalog_validator] = lambda: _LegacyCatalog()
+    response = client.get("/kds/queue", headers=auth_headers(Role.KITCHEN))
+    assert response.status_code == 200
+    assert response.json()[0]["items"][0]["station"] == "Parrilla"

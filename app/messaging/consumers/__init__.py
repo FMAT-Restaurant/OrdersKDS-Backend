@@ -14,6 +14,7 @@ from app.messaging.consumers.redo_rejected import handle_redo_rejected
 from app.messaging.consumers.reservation_expired import handle_reservation_expired
 from app.messaging.consumers.stock_insufficient import handle_stock_insufficient
 from app.messaging.consumers.stock_reserved import handle_stock_reserved
+from app.messaging.consumers.waiter_reassigned import handle_dining_session_waiter_reassigned
 
 __all__ = [
     "CatalogConsumer",
@@ -21,6 +22,7 @@ __all__ = [
     "EventConsumerDispatcher",
     "InMemoryDLQRouter",
     "handle_dining_session_created",
+    "handle_dining_session_waiter_reassigned",
     "handle_payment_completed",
     "handle_redo_rejected",
     "handle_reservation_expired",

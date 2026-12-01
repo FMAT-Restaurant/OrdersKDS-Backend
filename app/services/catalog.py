@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import unicodedata
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Protocol
 
@@ -114,6 +115,11 @@ class CatalogRepositoryValidator:
     async def get_catalog_info(self, dish_id: str) -> dict[str, str | None]:
         return await self._repository.get_catalog_info(dish_id)
 
+    async def get_catalog_info_many(
+        self, dish_ids: Sequence[str]
+    ) -> dict[str, dict[str, str | None]]:
+        return await self._repository.get_catalog_info_many(dish_ids)
+
 
 class DefaultCatalogValidator:
     """In-memory and stub-friendly catalog validator.
@@ -167,6 +173,12 @@ class DefaultCatalogValidator:
         await asyncio.sleep(0)
         return get_catalog_info_mock(dish_id)
 
+    async def get_catalog_info_many(
+        self, dish_ids: Sequence[str]
+    ) -> dict[str, dict[str, str | None]]:
+        await asyncio.sleep(0)
+        return {dish_id: get_catalog_info_mock(dish_id) for dish_id in dish_ids}
+
 
 _default_catalog_validator = DefaultCatalogValidator()
 _redis_validator: CatalogRepositoryValidator | None = None
@@ -177,7 +189,15 @@ def _get_redis_validator() -> CatalogRepositoryValidator:
     if _redis_validator is None:
         _redis_validator = CatalogRepositoryValidator(
             CatalogRepository(
-                RedisHashAdapter(Redis.from_url(get_redis_url(), decode_responses=True))
+                RedisHashAdapter(
+                    Redis.from_url(
+                        get_redis_url(),
+                        decode_responses=True,
+                        socket_connect_timeout=2.0,
+                        socket_timeout=2.0,
+                        retry_on_timeout=True,
+                    )
+                )
             )
         )
     return _redis_validator

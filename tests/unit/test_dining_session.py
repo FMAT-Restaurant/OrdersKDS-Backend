@@ -14,7 +14,7 @@ from app.messaging.events import DiningSessionCreatedMessage, EventName
 
 
 def _message(**overrides: object) -> DiningSessionCreatedMessage:
-    payload = {
+    payload: dict[str, object] = {
         "eventId": str(uuid4()),
         "sessionId": str(uuid4()),
         "meseroId": str(uuid4()),
@@ -25,20 +25,23 @@ def _message(**overrides: object) -> DiningSessionCreatedMessage:
 
 
 def test_dining_session_message_accepts_num_comensales_and_nested_payload() -> None:
-    message = _message()
+    message = _message(numeroMesa=7)
     assert message.diners == 3
+    assert message.table_number == 7
     assert message.waiter_id is not None
 
     nested = DiningSessionCreatedMessage.model_validate(
         {
             "data": {
-                "eventId": str(uuid4()),
                 "sessionId": str(uuid4()),
                 "comensales": 2,
+                "tableNumber": 11,
             }
         }
     )
     assert nested.diners == 2
+    assert nested.table_number == 11
+    assert nested.event_id is not None
     assert nested.waiter_id is None
 
 
@@ -83,7 +86,7 @@ async def test_dispatcher_routes_floor_dining_session_event() -> None:
 
 @pytest.mark.asyncio
 async def test_dining_session_creates_created_order_with_waiter() -> None:
-    message = _message()
+    message = _message(tableNumber=14)
     orders = Mock()
     orders.get_by_dining_session_id = AsyncMock(return_value=None)
     orders.save = Mock()
@@ -105,6 +108,7 @@ async def test_dining_session_creates_created_order_with_waiter() -> None:
     order = orders.save.call_args.args[0]
     assert isinstance(order, Order)
     assert order.status is OrderStatus.CREATED
+    assert order.table_number == 14
     assert order.dining_session_id == message.session_id
     assert order.responsible_waiter_id == message.waiter_id
     processed.add.assert_called_once_with(

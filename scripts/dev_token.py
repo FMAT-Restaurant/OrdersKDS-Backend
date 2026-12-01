@@ -62,6 +62,8 @@ _DEFAULT_DEV_SECRET = (
 
 # Default token lifetime in seconds (1 hour is enough for a dev session).
 _DEFAULT_TTL_SECONDS = 3600
+_DEFAULT_JWT_ISSUER = "urn:fmat:restaurant:auth"
+_DEFAULT_JWT_AUDIENCE = "urn:fmat:restaurant"
 
 
 def _build_payload(
@@ -72,8 +74,8 @@ def _build_payload(
     """Build the JWT claims payload.
 
     The claim names mirror what the Auth microservice is expected to emit so
-    that ``app/api/dependencies/auth.py`` can read them without special-casing
-    dev tokens.
+    that ``app/api/dependencies/auth.py`` and Kong ``auth-perimeter`` can
+    read them without special-casing dev tokens.
 
     Args:
         role: One of the four valid roles (waiter, kitchen, chef, admin).
@@ -84,15 +86,22 @@ def _build_payload(
         A dict suitable for ``jwt.encode``.
     """
     now = datetime.now(UTC)
-    return {
+    audience = os.getenv("JWT_AUDIENCE", _DEFAULT_JWT_AUDIENCE).strip() or _DEFAULT_JWT_AUDIENCE
+    payload: dict[str, Any] = {
         # Standard JWT claims
+        "iss": _DEFAULT_JWT_ISSUER,
+        "aud": audience,
         "sub": user_id,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
         # Application-specific claims read by app/api/dependencies/auth.py
         "role": role,
+        "roles": [role],
         "user_id": user_id,
     }
+    if role == "admin":
+        payload["permissions"] = ["*"]
+    return payload
 
 
 def _generate_token(
@@ -127,7 +136,7 @@ def _generate_token(
         )
 
     payload = _build_payload(role=role, user_id=user_id, ttl_seconds=ttl_seconds)
-    return jwt.encode(payload, secret, algorithm="HS256")  # type: ignore[no-untyped-call]
+    return jwt.encode(payload, secret, algorithm="HS256")
 
 
 def _parse_args() -> argparse.Namespace:
