@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol, cast
@@ -38,6 +38,16 @@ class RedisHashAdapter:
 
     async def hset(self, name: str, mapping: Mapping[str, str]) -> int:
         return await self._redis.hset(name, mapping=cast(Mapping[Any, Any], mapping))
+
+    async def hgetall_many(self, names: Sequence[str]) -> list[dict[object, object]]:
+        """Fetch multiple catalog hashes in a single non-transactional Redis pipeline."""
+        if not names:
+            return []
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for name in names:
+                pipe.hgetall(name)
+            results = await pipe.execute()
+        return [dict(entry.items()) for entry in results]
 
 
 def normalize_station(value: str | None) -> str | None:
@@ -73,6 +83,16 @@ def _bounded_text(value: str | None, *, field: str, maximum: int) -> str | None:
 
 def _decode(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def _extract_catalog_info(values: Mapping[str, str]) -> dict[str, str | None]:
+    """Normalize station and preparation time metadata from a decoded Redis hash."""
+    station = values.get("station")
+    prep_time = values.get("preparation_time_text")
+    return {
+        "station": station if station else None,
+        "preparation_time_text": prep_time if prep_time else None,
+    }
 
 
 def _parse_updated_at(value: str) -> datetime | None:
@@ -137,12 +157,27 @@ class CatalogRepository:
     async def get_catalog_info(self, dish_id: UUID | str) -> dict[str, str | None]:
         """Return projected station and preparation_time_text for ``dish_id`` from Redis."""
         values = await self.get(dish_id)
-        station = values.get("station")
-        prep_time = values.get("preparation_time_text")
-        return {
-            "station": station if station else None,
-            "preparation_time_text": prep_time if prep_time else None,
-        }
+        return _extract_catalog_info(values)
+
+    async def get_catalog_info_many(
+        self, dish_ids: Sequence[UUID | str]
+    ) -> dict[str, dict[str, str | None]]:
+        """Return projected station and preparation_time_text for multiple items cleanly."""
+        if not dish_ids:
+            return {}
+        id_strs = [str(dish_id) for dish_id in dish_ids]
+        keys = [self.key(dish_id) for dish_id in id_strs]
+        batch_getter = getattr(self._redis, "hgetall_many", None)
+        if callable(batch_getter):
+            raw_entries = await cast(Any, batch_getter)(keys)
+        else:
+            raw_entries = [await self._redis.hgetall(key) for key in keys]
+
+        catalog_map: dict[str, dict[str, str | None]] = {}
+        for id_str, raw in zip(id_strs, raw_entries, strict=True):
+            decoded = {_decode(k): _decode(v) for k, v in raw.items()}
+            catalog_map[id_str] = _extract_catalog_info(decoded)
+        return catalog_map
 
     async def validate_dish_available(self, dish_id: str) -> None:
         """Raise DishUnavailableError when the item is absent or unavailable in Redis."""
@@ -263,7 +298,7 @@ class CatalogRepository:
         raw_sources = offer_entry.get("source_ids", "")
         required_sources = [part.strip() for part in raw_sources.split(",") if part.strip()]
         for req_source in required_sources:
-            if str(req_source) == str(updated_source_id):
+            if req_source == str(updated_source_id):
                 continue
             peer = await self.get(req_source)
             if peer.get("available", "true").lower() != "true":
