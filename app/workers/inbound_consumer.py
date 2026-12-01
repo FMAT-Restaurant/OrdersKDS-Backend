@@ -32,7 +32,7 @@ INBOUND_BINDINGS: tuple[tuple[str, str], ...] = (
     (DEFAULT_INVENTORY_EXCHANGE, "inventory.source.*"),
     (DEFAULT_INVENTORY_EXCHANGE, "inventario.stock.*"),
     (DEFAULT_MENU_EXCHANGE, "menu.#"),
-    (DEFAULT_FLOOR_EXCHANGE, "sala.#"),
+    (DEFAULT_FLOOR_EXCHANGE, "sala.dining_session.*"),
     (DEFAULT_FLOOR_EXCHANGE, "dining.#"),
     (DEFAULT_ORDERS_EXCHANGE, "inventory.reservation.*"),
     (DEFAULT_ORDERS_EXCHANGE, "inventory.redo.*"),
@@ -40,7 +40,7 @@ INBOUND_BINDINGS: tuple[tuple[str, str], ...] = (
     (DEFAULT_ORDERS_EXCHANGE, "pagos.#"),
     (DEFAULT_ORDERS_EXCHANGE, "payments.#"),
     (DEFAULT_ORDERS_EXCHANGE, "pago.#"),
-    (DEFAULT_ORDERS_EXCHANGE, "sala.#"),
+    (DEFAULT_ORDERS_EXCHANGE, "sala.dining_session.*"),
     (DEFAULT_ORDERS_EXCHANGE, "dining.#"),
     (DEFAULT_ORDERS_EXCHANGE, "menu.#"),
 )

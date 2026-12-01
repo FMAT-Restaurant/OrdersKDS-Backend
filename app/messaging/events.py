@@ -943,9 +943,16 @@ class DiningSessionCreatedMessage(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    event_id: UUID = Field(alias="eventId")
+    event_id: UUID = Field(
+        default_factory=uuid4,
+        validation_alias=AliasChoices("eventId", "event_id"),
+    )
     session_id: UUID = Field(alias="sessionId")
     waiter_id: UUID | None = Field(default=None, alias="waiterId")
+    table_number: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("tableNumber", "numeroMesa", "table_number"),
+    )
     diners: int | None = Field(default=None, alias="dinersCount")
 
     @model_validator(mode="before")
