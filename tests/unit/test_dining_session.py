@@ -14,7 +14,7 @@ from app.messaging.events import DiningSessionCreatedMessage, EventName
 
 
 def _message(**overrides: object) -> DiningSessionCreatedMessage:
-    payload = {
+    payload: dict[str, object] = {
         "eventId": str(uuid4()),
         "sessionId": str(uuid4()),
         "meseroId": str(uuid4()),

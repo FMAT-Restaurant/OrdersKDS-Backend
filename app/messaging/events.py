@@ -86,6 +86,7 @@ class EventName(StrEnum):
     INVENTORY_SOURCE_AVAILABILITY_UPDATED = "inventory.source.availability.updated"
     PAYMENT_COMPLETED = "pagos.pago.completado"
     DINING_SESSION_STARTED = "sala.dining_session.iniciada"
+    DINING_SESSION_WAITER_REASSIGNED = "sala.dining_session.mesero_reasignado"
 
 
 class OrderEvent(BaseModel):
@@ -898,6 +899,16 @@ class RedoRejectedMessage(_InventoryRedoMessage):
     )
 
 
+def _unwrap_event_envelope(data: Any) -> Any:
+    """Merge nested ``data`` payload fields with top-level envelope keys when present."""
+    if not _is_string_keyed_dict(data):
+        return data
+    nested = data.get("data")
+    if _is_string_keyed_dict(nested):
+        return {**nested, **data}
+    return data
+
+
 class PaymentCompletedMessage(BaseModel):
     """Inbound message from Payments confirming monetary settlement."""
 
@@ -924,15 +935,7 @@ class PaymentCompletedMessage(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _extract_nested_data(cls, data: Any) -> Any:
-        if not _is_string_keyed_dict(data):
-            return data
-        nested = data.get("data")
-        if _is_string_keyed_dict(nested):
-            merged: dict[str, object] = {**nested, **data}
-            if "eventId" in data:
-                merged["eventId"] = data["eventId"]
-            return merged
-        return data
+        return _unwrap_event_envelope(data)
 
 
 class DiningSessionCreatedMessage(BaseModel):
@@ -948,12 +951,10 @@ class DiningSessionCreatedMessage(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_payload(cls, data: Any) -> Any:
-        if not _is_string_keyed_dict(data):
-            return data
-        nested = data.get("data")
-        payload: dict[str, object] = (
-            {**nested, **data} if _is_string_keyed_dict(nested) else dict(data)
-        )
+        unwrapped = _unwrap_event_envelope(data)
+        if not _is_string_keyed_dict(unwrapped):
+            return unwrapped
+        payload: dict[str, object] = dict(unwrapped)
         if "meseroId" in payload and "waiterId" not in payload:
             payload["waiterId"] = payload["meseroId"]
         if "comensales" in payload and "dinersCount" not in payload:
@@ -961,3 +962,44 @@ class DiningSessionCreatedMessage(BaseModel):
         if "numComensales" in payload and "dinersCount" not in payload:
             payload["dinersCount"] = payload["numComensales"]
         return payload
+
+
+class DiningSessionWaiterReassignedMessage(BaseModel):
+    """Inbound Floor event reassigning waiter ownership for active orders (OBS-04)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    event_id: UUID = Field(
+        default_factory=uuid4,
+        validation_alias=AliasChoices("eventId", "event_id"),
+    )
+    session_id: UUID | None = Field(
+        default=None,
+        validation_alias=AliasChoices("sessionId", "session_id"),
+    )
+    table_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("mesaId", "tableId", "table_id"),
+    )
+    table_number: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("tableNumber", "numeroMesa", "table_number"),
+    )
+    previous_waiter_id: UUID | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "previousWaiterId", "previous_waiter_id", "meseroAnteriorId"
+        ),
+    )
+    new_waiter_id: UUID = Field(
+        validation_alias=AliasChoices("newWaiterId", "new_waiter_id", "meseroId"),
+    )
+    reassigned_by: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("reassignedBy", "reassigned_by"),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _extract_nested_data(cls, data: Any) -> Any:
+        return _unwrap_event_envelope(data)
